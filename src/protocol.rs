@@ -5,6 +5,67 @@ use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 4] = b"QW02";
 pub const SAMPLES: usize = 480;
+pub const LOST: &str = "No verified audio or heartbeat for 1.8 s.";
+const TIMEOUT: Duration = Duration::from_millis(1800);
+type Frame<'a> = (&'a [u8], u32);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Rejection {
+    Malformed,
+    Stale,
+    Authentication,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rejected {
+    pub malformed: u32,
+    pub stale: u32,
+    pub authentication: u32,
+}
+
+// Each audio packet is independently authenticated. A rejected packet is
+// neither a frame nor a heartbeat, and cannot move the receive sequence.
+pub struct AudioReceiver {
+    last_verified: Instant,
+    pub rejected: Rejected,
+}
+impl AudioReceiver {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            last_verified: now,
+            rejected: Rejected::default(),
+        }
+    }
+
+    pub fn remaining(&self, now: Instant) -> Result<Duration, &'static str> {
+        let remaining = TIMEOUT.saturating_sub(now.saturating_duration_since(self.last_verified));
+        if remaining.is_zero() {
+            Err(LOST)
+        } else {
+            Ok(remaining)
+        }
+    }
+
+    pub fn receive<'a>(
+        &mut self,
+        session: &mut Session,
+        packet: &'a mut [u8],
+        now: Instant,
+    ) -> Result<Option<Frame<'a>>, &'static str> {
+        self.remaining(now)?;
+        let counter = match session.open(packet) {
+            Ok(frame) => {
+                self.last_verified = now;
+                return Ok(Some(frame));
+            }
+            Err(Rejection::Malformed) => &mut self.rejected.malformed,
+            Err(Rejection::Stale) => &mut self.rejected.stale,
+            Err(Rejection::Authentication) => &mut self.rejected.authentication,
+        };
+        *counter = counter.saturating_add(1);
+        Ok(None)
+    }
+}
 
 pub struct Session {
     pub code: String,
@@ -96,14 +157,16 @@ impl Session {
         out.send(CONTROL, &packet)
     }
 
-    pub fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<(&'a [u8], u32), &'static str> {
-        const BAD: &str = "Audio verification failed. Disconnected.";
+    fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<Frame<'a>, Rejection> {
         if !matches!(packet.len(), 21 | 264 | 268 | 981) {
-            return Err(BAD);
+            return Err(Rejection::Malformed);
         }
         let n = u32::from_be_bytes(packet[..4].try_into().unwrap());
-        if n < self.sequence || n >= i32::MAX as u32 {
-            return Err(BAD);
+        if n < self.sequence {
+            return Err(Rejection::Stale);
+        }
+        if n >= i32::MAX as u32 {
+            return Err(Rejection::Malformed);
         }
         let mut nonce = [0; 12];
         nonce[8..].copy_from_slice(&n.to_be_bytes());
@@ -114,7 +177,7 @@ impl Session {
                 aead::Aad::empty(),
                 &mut packet[4..],
             )
-            .map_err(|_| BAD)?;
+            .map_err(|_| Rejection::Authentication)?;
         let gap = n - self.sequence;
         self.sequence = n + 1;
         Ok((data, gap))

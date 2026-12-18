@@ -1,4 +1,4 @@
-QuietWire 1.6.0   /   Android USB microphone for Windows
+QuietWire 1.6.1   /   Android USB microphone for Windows
 ======================================================
 
 Open QuietWire.exe. Windows starts looking for your phone immediately.
@@ -74,6 +74,8 @@ For a louder voice
 
 If your voice cuts out
   Click Audio diagnostics or the counters above the mic controls.
+  Windows skips individual late, malformed or unverified audio packets.
+  If no verified audio or heartbeat arrives for 1.8 seconds, pair again.
   For playback resets, try Stable. Auto adapts to delays. Fast reduces
   delay on steady connections. Changing the buffer briefly pauses playback.
   For USB packet loss select Protected in Android's Audio mode before

@@ -2,7 +2,7 @@
 
 An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+. Use a USB data cable to stream your phone’s microphone to Windows. QuietWire uses Android’s **USB MIDI** mode. Leave USB debugging off.
 
-**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.6.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.6.0) · [Security notes](SECURITY.md)
+**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.6.1/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.6.1) · [Security notes](SECURITY.md)
 
 ![QuietWire with automatic speech level, the DPDFNet2 HR model and headphone monitoring](docs/windows.png)
 
@@ -17,7 +17,7 @@ An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+.
 
 ## Updates
 
-**Windows 1.6.0 works with Android 1.5.0.** The APK is unchanged for this Windows release. If you already have it, there is nothing to install on the phone.
+**Windows 1.6.1 works with Android 1.5.0.** The APK is unchanged for this Windows release. If you already have it, there is nothing to install on the phone.
 
 **Already using 1.4 or newer?** Update directly in each app. For older versions, replace the EXE and install the new APK over the existing app once to keep your settings.
 
@@ -52,7 +52,9 @@ Open **Mic overlay → Customize**. For a small crossed-out microphone that appe
 
 Click **Listen to myself** and choose the output your headphones use. Use headphones to avoid feedback. Playback starts at 25% of the processed signal, before your Windows volume setting. Reopen the menu to change the level or choose Off. Monitoring turns off at disconnect. It works without VB-CABLE.
 
-Click **Audio diagnostics**, **Why did it stop?** or the live counters to distinguish USB loss from a playback interruption. The counters and last stop reason stay in memory. QuietWire can restart a stalled model or recreate a lost Android recorder once per 30 seconds. Android holds a partial wake lock during the confirmed session so USB control messages can continue with the screen off. A real disconnection or authentication failure still ends capture. Pair again and check the new codes.
+Click **Audio diagnostics**, **Why did it stop?** or the live counters to distinguish USB loss from a playback interruption. The counters and last stop reason stay in memory. QuietWire can restart a stalled model or recreate a lost Android recorder once per 30 seconds. Android holds a partial wake lock during the confirmed session so USB control messages can continue with the screen off. Windows discards individual duplicate, late, malformed or unauthenticated audio packets and continues with the next verified packet. Protected mode can recover the preceding block from that packet. If Windows receives no verified audio or heartbeat for 1.8 seconds it ends the session and listens for a new pairing request. Compare the new codes before resuming.
+
+The **USB packets missed** counter measures gaps in the sequence of verified packets. The three rejection counters explain which packets Windows discarded. A damaged packet may also cause a gap, so these numbers can overlap. **Cable playback resets** count separate interruptions in Windows audio output.
 
 | What you hear | What to try |
 | --- | --- |

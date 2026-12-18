@@ -18,7 +18,7 @@ QW02 uses ephemeral P-256 ECDH. The phone sends a SHA-256 commitment to its publ
 
 Messages use USB MIDI 1.0 SysEx with development identifier 0x7D, a QuietWire prefix, version, kind and seven-bit packing. Each 10 ms voice frame contains 480 mono samples at 48 kHz encoded as IMA ADPCM with a per-block predictor and index, or as signed little-endian 16-bit PCM. Protected mode sends two 24 kHz ADPCM blocks in one authenticated packet. The second is a backup of the prior block for isolated USB losses. The encoder clears its backup on pause. Pending and muted packets carry state only.
 
-Each direction uses its own AES-256-GCM key. A transmitted increasing sequence number determines the 96-bit nonce. Authentication uses a 16-byte tag. Receivers permit gaps and reject replays. Malformed transport messages may be discarded. Failed authentication terminates the stream. Session keys are never deliberately written to disk.
+Each direction uses its own AES-256-GCM key. A transmitted increasing sequence number determines the 96-bit nonce. Authentication uses a 16-byte tag. Receivers permit gaps and reject replays. Windows discards individual malformed, stale and unauthenticated audio packets before decoding or updating the microphone state. Only a fresh packet with a valid tag advances the receive sequence and refreshes the 1.8-second audio timeout. Traffic that fails those checks cannot keep a session alive. Protected mode uses backup audio only from an authenticated packet. Pairing and Android control authentication failures still end the session. Session keys are never deliberately written to disk.
 
 ## Updates
 

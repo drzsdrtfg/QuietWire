@@ -2,7 +2,7 @@ use crate::{
     audio::{Cable, Com, Endpoint},
     dsp::Voice,
     framing::{Channel, AUDIO as VOICE, HELLO},
-    protocol::Session,
+    protocol::{AudioReceiver, Rejected, Session, LOST},
     usb::Bridge,
 };
 use std::{
@@ -105,6 +105,7 @@ pub struct View {
     pub queued: u32,
     pub seconds: u64,
     pub dropped: u32,
+    pub rejected: Rejected,
     pub info: &'static str,
     pub code: String,
     pub peak: u32,
@@ -135,6 +136,7 @@ impl View {
             queued: 0,
             seconds: 0,
             dropped: 0,
+            rejected: Rejected::default(),
             info: "Starting the USB connection…",
             code: String::new(),
             peak: 0,
@@ -243,7 +245,6 @@ impl Link {
     }
 }
 const AUDIO: &str = "Cannot open VB-CABLE. Check Windows sound settings.";
-const LOST: &str = "No phone audio or heartbeat for 1.8 s.";
 fn connect_cable(shared: &Shared) -> Option<Cable> {
     let result = Cable::open();
     let mut link = shared.lock().unwrap();
@@ -305,6 +306,7 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
         let mut link = shared.lock().unwrap();
         link.view.code = session.code.clone();
         link.view.dropped = 0;
+        link.view.rejected = Rejected::default();
         link.view.glitches = 0;
         link.view.restarts = 0;
         link.view.recovered = 0;
@@ -336,7 +338,7 @@ fn stream(
     let mut recovering = false;
     let mut last = None;
     let mut sent = Instant::now();
-    let mut received = Instant::now();
+    let mut receiver = AudioReceiver::new(Instant::now());
     let mut started = None;
     let mut paused = false;
     let mut gaps = 0;
@@ -408,21 +410,24 @@ fn stream(
             last = Some(pause);
             sent = Instant::now();
         }
-        if received.elapsed() >= Duration::from_millis(1800) {
-            return Err(LOST);
-        }
         if cable.is_none() && checked_audio.elapsed() >= Duration::from_secs(3) {
             *cable = connect_cable(shared);
             checked_audio = Instant::now();
         }
-        let Some(mut message) = bridge.next(Duration::from_millis(40))? else {
+        let wait = receiver
+            .remaining(Instant::now())?
+            .min(Duration::from_millis(40));
+        let Some(mut message) = bridge.next(wait)? else {
             continue;
         };
         if message.kind != VOICE {
             continue;
         }
-        let (frame, gap) = session.open(&mut message.body)?;
-        received = Instant::now();
+        let Some((frame, gap)) = receiver.receive(session, &mut message.body, Instant::now())?
+        else {
+            shared.lock().unwrap().view.rejected = receiver.rejected;
+            continue;
+        };
         gaps = u32::saturating_add(gaps, gap);
         if frame == [2] && started.is_none() {
             continue;

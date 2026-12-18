@@ -1303,7 +1303,31 @@ impl App {
 
     unsafe fn details(&self, window: HWND) {
         let v = self.last.borrow().clone();
-        let stats=format!("Last session end     {}\nModel restarts     {}\nUSB packets missed     {}\nAudio blocks recovered     {}\nCable playback resets     {}\nAudio queued on cable     {} ms\n\nUSB gaps? Choose Protected on the phone before pairing.\n\nPlayback resets? Try Stable. Fast reduces delay on a steady connection. Auto starts at 80 ms and increases after an interruption.\n\nIf these counters stay at zero, compare Listen to myself with your chat app. Check its voice activation and noise settings.",if v.last_end.is_empty(){"None"}else{v.last_end},v.restarts,v.dropped,v.recovered,v.glitches,v.queued);
+        let status = if v.live || !v.code.is_empty() {
+            format!("Current session     {}", v.status())
+        } else {
+            format!(
+                "Last session end     {}",
+                if v.last_end.is_empty() {
+                    "None"
+                } else {
+                    v.last_end
+                }
+            )
+        };
+        let advice = if v.rejected.authentication > 0 || v.rejected.malformed > 0 {
+            "Unverified packets were discarded. If this keeps happening, try a direct USB port and another data cable."
+        } else if v.dropped > v.recovered {
+            "For USB gaps, choose Protected on the phone before pairing."
+        } else if v.rejected.stale > 0 {
+            "Old or duplicate packets were discarded. They do not play twice."
+        } else {
+            "If audio cuts out only in your calling app, check its voice activation and noise settings."
+        };
+        let stats=format!(
+            "{status}\n\nUSB packets missed     {}\nAudio blocks recovered     {}\nDuplicate or late packets     {}\nMalformed packets     {}\nFailed authentication checks     {}\n\nModel restarts     {}\nCable playback resets     {}\nAudio queued on cable     {} ms\n\n{advice}\n\nFor playback resets, try Stable. Auto adjusts the buffer after interruptions.",
+            v.dropped,v.recovered,v.rejected.stale,v.rejected.malformed,v.rejected.authentication,v.restarts,v.glitches,v.queued
+        );
         let wide: Vec<_> = stats.encode_utf16().chain([0]).collect();
         MessageBoxW(
             window,

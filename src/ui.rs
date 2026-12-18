@@ -1,8 +1,10 @@
+mod overlay;
 use crate::{
     hotkey::AltGr,
     link::{Link, Shared, View},
     updates::{Job, Outcome, Request},
 };
+use overlay::Editor;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ptr::{null, null_mut},
@@ -18,21 +20,21 @@ use windows_sys::{
 };
 const W: i32 = 766;
 const H: i32 = 614;
-const BG: u32 = 0x111314;
-const CARD: u32 = 0x191c1e;
+const BG: u32 = 0x101215;
+const CARD: u32 = 0x1b1f24;
 const TEXT: u32 = 0xf5f6f7;
-const DIM: u32 = 0xa3a9ae;
+const DIM: u32 = 0xadb5bd;
 const MINT: u32 = 0xc0fa68;
 const RED: u32 = 0xff858b;
-const EDGE: u32 = 0x303437;
+const EDGE: u32 = 0x30363c;
 const AMBER: u32 = 0xffd18c;
-const TARGETS: [(i32, i32, i32, i32); 21] = [
+const TARGETS: [(i32, i32, i32, i32); 22] = [
     (52, 379, 280, 52),
     (391, 400, 344, 57),
     (391, 231, 344, 56),
     (390, 185, 34, 40),
     (703, 185, 34, 40),
-    (391, 344, 344, 56),
+    (678, 344, 59, 56),
     (561, 15, 76, 35),
     (655, 10, 46, 43),
     (706, 10, 46, 43),
@@ -48,12 +50,14 @@ const TARGETS: [(i32, i32, i32, i32); 21] = [
     (391, 287, 344, 57),
     (512, 148, 140, 38),
     (466, 13, 94, 40),
+    (391, 344, 287, 56),
 ];
 const NONE: usize = 99;
 
 struct App {
     shared: Shared,
     overlay: HWND,
+    editor: Editor,
     dpi: i32,
     hover: Cell<usize>,
     pressed: Cell<usize>,
@@ -203,47 +207,10 @@ impl Canvas {
             if on { BG } else { TEXT },
         );
     }
-    unsafe fn overlay(&self, v: &View) {
-        let c = if !v.live && v.code.is_empty() {
-            DIM
-        } else {
-            color(v)
-        };
-        let status = match v.status() {
-            "Test only" => "Test",
-            "Resuming" => "Wait",
-            s => s,
-        };
-        self.box_(0, 0, 88, 30, 0, BG);
-        self.box_(
-            0,
-            0,
-            88,
-            30,
-            15,
-            if c == RED {
-                0x60363a
-            } else if c == MINT {
-                0x3e502a
-            } else {
-                EDGE
-            },
-        );
-        self.box_(1, 1, 86, 28, 14, BG);
-        self.mic(18, 15, c, v.muted || v.locked || !v.live || v.phone_muted);
-        self.label(
-            status,
-            33,
-            0,
-            54,
-            30,
-            13,
-            true,
-            if v.live { c } else { DIM },
-            false,
-        );
-    }
     unsafe fn mic(&self, x: i32, y: i32, c: u32, off: bool) {
+        self.mic_on(x, y, c, off, BG)
+    }
+    unsafe fn mic_on(&self, x: i32, y: i32, c: u32, off: bool, back: u32) {
         self.box_(x - 4, y - 10, 8, 13, 4, c);
         self.line(
             &[
@@ -262,15 +229,32 @@ impl Canvas {
         self.line(&[(x, y + 6), (x, y + 10)], 2, c);
         self.line(&[(x - 4, y + 10), (x + 4, y + 10)], 2, c);
         if off {
-            self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 4, BG);
+            self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 4, back);
             self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 2, c);
         }
     }
     unsafe fn setup(&self, v: &View, hover: usize) {
-        self.box_(24, 75, 336, 382, 22, 0x353c32);
-        self.box_(25, 76, 334, 380, 21, 0x191e1b);
+        self.box_(
+            24,
+            75,
+            336,
+            382,
+            22,
+            if v.midi { 0x3c5143 } else { 0x31383e },
+        );
+        self.box_(25, 76, 334, 380, 21, 0x181e20);
+        for i in 0..18 {
+            let mut curve = [(0, 0); 100];
+            for (j, pt) in curve.iter_mut().enumerate() {
+                let x = j as f32 / 99.;
+                let wave = (x * 9.0 + 0.07 * i as f32).sin() * 30.
+                    + (x * 14. - 0.03 * i as f32).cos() * 12.;
+                *pt = (26 + (332. * x) as i32, 197 + 4 * i + wave as i32);
+            }
+            self.line(&curve, 1, if v.midi { 0x34493a } else { 0x28373a });
+        }
         self.label(
-            "Get QuietWire on Android",
+            "QuietWire for Android",
             34,
             80,
             316,
@@ -281,7 +265,7 @@ impl Canvas {
             true,
         );
         self.label(
-            "Scan to install or update the APK",
+            "Scan for the signed APK on GitHub",
             34,
             112,
             316,
@@ -307,8 +291,16 @@ impl Canvas {
         }
         DeleteObject(brush);
         if !APK.is_empty() {
+            self.box_(
+                98,
+                331,
+                188,
+                28,
+                10,
+                if hover == 16 { 0x394837 } else { 0x273329 },
+            );
             self.label(
-                "Save APK for offline setup  ↓",
+                "Save APK to this PC   ↓",
                 79,
                 328,
                 226,
@@ -320,12 +312,20 @@ impl Canvas {
             );
         }
         let ready = v.midi;
-        self.box_(53, 365, 278, 1, 0, 0x343b35);
+        self.box_(26, 367, 332, 1, 0, 0x303a3b);
+        self.box_(
+            if ready { 110 } else { 106 },
+            385,
+            8,
+            8,
+            4,
+            if ready { MINT } else { AMBER },
+        );
         self.label(
             if ready {
-                "USB MIDI connected"
+                "USB MIDI ready"
             } else {
-                "Waiting for USB MIDI"
+                "Waiting for USB"
             },
             36,
             374,
@@ -559,7 +559,22 @@ impl Canvas {
     unsafe fn panel(&self, a: &App, v: &View) {
         let hover = a.hover.get();
         self.box_(0, 0, W, H, 0, BG);
-        self.wave(27, 34, MINT);
+        self.box_(0, 0, W, 62, 0, 0x15181c);
+        self.box_(0, 61, W, 1, 0, 0x262b30);
+        for id in [17, 20, 6] {
+            let (x, y, w, h) = TARGETS[id];
+            if hover == id || id == 20 {
+                self.box_(
+                    x + 4,
+                    y + 1,
+                    w - 8,
+                    h - 3,
+                    10,
+                    if hover == id { 0x2d3539 } else { 0x20262b },
+                );
+            }
+        }
+        self.wave(27, 32, MINT);
         self.label("QuietWire", 65, 12, 128, 41, 23, true, TEXT, false);
         self.box_(190, 21, 73, 24, 9, 0x222b21);
         self.label(
@@ -658,6 +673,8 @@ impl Canvas {
         self.line(&[(724, 26), (736, 38)], 2, TEXT);
         self.line(&[(736, 26), (724, 38)], 2, TEXT);
         self.hero(a, v);
+        self.box_(376, 75, 366, 148, 18, 0x191e23);
+        self.box_(376, 144, 366, 1, 0, 0x252b30);
         self.label("Output level", 393, 76, 128, 29, 16, true, TEXT, false);
         let live = v.live && !v.muted && !v.phone_muted;
         let (meter, color) = if live && v.reduction > 0 {
@@ -786,7 +803,9 @@ impl Canvas {
             if hover == 9 { MINT } else { TEXT },
         );
         for y in [230, 287, 344, 400] {
-            self.box_(393, y, 340, 1, 0, 0x292c2e);
+            if y != 230 {
+                self.box_(393, y, 340, 1, 0, 0x272d32);
+            }
         }
         for (id, y, title, sub) in [
             (
@@ -810,7 +829,16 @@ impl Canvas {
                     "EQ and de-esser"
                 },
             ),
-            (5, 372, "Mic overlay", "Keep status above apps"),
+            (
+                5,
+                372,
+                "Mic overlay",
+                if v.settings.overlay {
+                    "Always on top"
+                } else {
+                    "Hidden"
+                },
+            ),
             (
                 1,
                 429,
@@ -826,10 +854,13 @@ impl Canvas {
                 } else if v.live && !a.hot.borrow().active {
                     "Shortcut unavailable"
                 } else {
-                    "Tap right Alt when connected"
+                    "Tap right Alt to toggle"
                 },
             ),
         ] {
+            if hover == id || (id == 5 && hover == 21) {
+                self.box_(378, y - 25, 364, 51, 13, 0x1b2227);
+            }
             let col = if hover == id {
                 MINT
             } else if id == 1 && (v.muted || v.locked) {
@@ -870,7 +901,17 @@ impl Canvas {
                 );
             }
             self.label(title, 435, y - 25, 244, 26, 16, true, col, false);
-            self.label(sub, 435, y + 1, 245, 23, 14, false, DIM, false);
+            self.label(
+                sub,
+                435,
+                y + 1,
+                if id == 5 { 122 } else { 232 },
+                23,
+                14,
+                false,
+                DIM,
+                false,
+            );
             if id == 2 || id == 18 {
                 self.box_(
                     639,
@@ -906,6 +947,16 @@ impl Canvas {
                 );
                 self.line(&[(715, y - 4), (719, y), (715, y + 4)], 2, DIM);
             } else if id == 5 {
+                self.box_(
+                    561,
+                    y - 16,
+                    109,
+                    32,
+                    10,
+                    if hover == 21 { 0x3e5031 } else { 0x273125 },
+                );
+                self.label("Customize", 561, y - 16, 96, 32, 14, true, MINT, true);
+                self.line(&[(653, y - 4), (657, y), (653, y + 4)], 2, MINT);
                 self.switch(y, v.settings.overlay, hover == id);
             } else {
                 self.box_(
@@ -1003,11 +1054,12 @@ impl Canvas {
                 true,
             );
         }
-        self.box_(24, 563, W - 48, 1, 0, 0x292c2e);
+        self.box_(0, 563, W, 51, 0, 0x15181c);
+        self.box_(0, 563, W, 1, 0, 0x272c31);
         self.box_(28, 585, 8, 8, 4, if v.cable { MINT } else { AMBER });
         self.label(
             if v.cable {
-                "Windows input     /     CABLE Output"
+                "Windows mic    ·    CABLE Output"
             } else if v.cable_busy {
                 "VB-CABLE unavailable     /     Close other audio apps"
             } else {
@@ -1032,7 +1084,7 @@ impl Canvas {
                     "Voice   /   48 kHz"
                 }
             } else {
-                "USB MIDI   /   No debugging"
+                "USB MIDI   ·   Local audio"
             },
             545,
             569,
@@ -1048,17 +1100,6 @@ impl Canvas {
         }
     }
 }
-fn color(v: &View) -> u32 {
-    if v.live && (v.muted || v.locked) {
-        RED
-    } else if v.live && !v.phone_muted && v.cable {
-        MINT
-    } else if v.busy && v.midi {
-        AMBER
-    } else {
-        DIM
-    }
-}
 const APK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/QuietWire.apk"));
 
 unsafe fn save_apk(h: HWND) {
@@ -1068,7 +1109,7 @@ unsafe fn save_apk(h: HWND) {
         return;
     }
     let mut name = [0u16; 1024];
-    for (dst, ch) in name.iter_mut().zip("QuietWire-1.4.apk".encode_utf16()) {
+    for (dst, ch) in name.iter_mut().zip("QuietWire-1.5.apk".encode_utf16()) {
         *dst = ch;
     }
     let mut dialog = OPENFILENAMEW {
@@ -1336,6 +1377,12 @@ impl App {
     fn hit(&self, l: LPARAM) -> usize {
         let px = (l as i16 as i32) * 96 / self.dpi;
         let py = ((l >> 16) as i16 as i32) * 96 / self.dpi;
+        if self.editor.open() {
+            if py < 64 && px >= 650 {
+                return if px < 703 { 7 } else { 8 };
+            }
+            return self.editor.hit(px, py);
+        }
         let showing_qr = self.showing_setup();
         let v = self.last.borrow();
         TARGETS
@@ -1357,6 +1404,10 @@ impl App {
         v.busy && !v.live && v.code.is_empty()
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 21 || (self.editor.open() && !matches!(id, 7 | 8 | 1)) {
+            self.edit_action(window, id);
+            return;
+        }
         if id == 20 {
             if self.job.borrow().is_none() && self.notice(window,concat!("QuietWire ",env!("CARGO_PKG_VERSION")," for Windows\n\nCheck GitHub for updates now? This only sends a download request. No audio or settings are uploaded.\n\nOn Android, use Check GitHub for updates in the phone app."),true) {
                 self.start_job(window,Request::Check);
@@ -1473,11 +1524,8 @@ impl App {
         let overlay_changed = changed || v.status() != last.status() || v.muted != last.muted;
         *last = v;
         drop(last);
-        if changed {
-            ShowWindow(self.overlay, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
-        }
-        if show && overlay_changed {
-            InvalidateRect(self.overlay, null(), 0);
+        if overlay_changed {
+            self.place_overlay(false);
         }
         InvalidateRect(window, null(), 0);
     }
@@ -1496,7 +1544,9 @@ impl App {
         };
         let view = self.last.borrow();
         if hwnd == self.overlay {
-            canvas.overlay(&view)
+            canvas.floating(&view, &self.editor)
+        } else if self.editor.open() {
+            canvas.editor_page(self);
         } else {
             canvas.panel(self, &view)
         }
@@ -1523,6 +1573,13 @@ impl App {
 }
 
 unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CTLCOLOREDIT {
+        let dc = w as HDC;
+        SetBkColor(dc, rgb(0x202427));
+        SetTextColor(dc, rgb(TEXT));
+        SetDCBrushColor(dc, rgb(0x202427));
+        return GetStockObject(DC_BRUSH) as LRESULT;
+    }
     let handled = APP.with(|cell| {
         let Some(a) = cell.get() else { return false };
         if msg == WM_PAINT {
@@ -1536,6 +1593,20 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             return false;
         }
         match msg {
+            WM_COMMAND
+                if (200..=201).contains(&(w & 0xffff)) && (w >> 16) == EN_CHANGE as usize =>
+            {
+                if a.editor.open() {
+                    a.editor.text_changed((w & 0xffff) - 200);
+                    a.place_overlay(true);
+                    InvalidateRect(h, null(), 0);
+                }
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                a.editor.rescan();
+                a.place_overlay(true);
+                InvalidateRect(h, null(), 0);
+            }
             WM_APP => {
                 let waiting = a.shared.lock().unwrap().view.busy;
                 if !waiting {
@@ -1554,6 +1625,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                 return false;
             }
             WM_LBUTTONDOWN => {
+                SetFocus(h);
                 a.focus.set(NONE);
                 let id = a.hit(l);
                 if id == NONE && (l >> 16) * 96 / (a.dpi as isize) < 70 {
@@ -1561,7 +1633,10 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                     return true;
                 }
                 a.pressed.set(id);
-                if id == 9 {
+                if Editor::drag(id) {
+                    a.focus.set(id);
+                    a.edit_drag(h, id, l);
+                } else if id == 9 {
                     a.slider(h, l, false);
                 }
                 SetCapture(h);
@@ -1570,14 +1645,18 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                 ReleaseCapture();
                 let id = a.hit(l);
                 let was = a.pressed.replace(NONE);
-                if was == 9 {
+                if Editor::drag(was) {
+                    a.edit_drag(h, was, l);
+                } else if was == 9 {
                     a.slider(h, l, true);
                 } else if was == id && id != NONE {
                     a.act(id, h);
                 }
             }
             WM_MOUSEMOVE => {
-                if a.pressed.get() == 9 && w & 1 != 0 {
+                if Editor::drag(a.pressed.get()) && w & 1 != 0 {
+                    a.edit_drag(h, a.pressed.get(), l);
+                } else if a.pressed.get() == 9 && w & 1 != 0 {
                     a.slider(h, l, false);
                 }
                 let id = a.hit(l);
@@ -1600,6 +1679,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                 a.hover.set(NONE);
                 InvalidateRect(h, null(), 0);
             }
+            WM_KEYDOWN if a.editor.open() => a.edit_key(h, w as u16),
             WM_KEYDOWN if l & (1 << 30) == 0 => match w as u16 {
                 VK_TAB => {
                     let mut order = vec![
@@ -1614,6 +1694,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                         4,
                         2,
                         18,
+                        21,
                         5,
                         1,
                         12,
@@ -1659,6 +1740,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             WM_DESTROY => {
                 a.hot.borrow_mut().register(h, false);
                 a.shared.lock().unwrap().disconnect();
+                a.editor.destroy();
                 DestroyWindow(a.overlay);
                 PostQuitMessage(0);
             }
@@ -1707,7 +1789,7 @@ pub unsafe fn run() {
         ..Default::default()
     };
     RegisterClassW(&wc);
-    let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+    let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     let mut bounds = RECT {
         left: 0,
         top: 0,
@@ -1757,20 +1839,15 @@ pub unsafe fn run() {
         instance,
         null(),
     );
-    SetWindowRgn(
-        overlay,
-        CreateRoundRectRgn(0, 0, px(88) + 1, px(30) + 1, px(30), px(30)),
-        1,
-    );
-    SetLayeredWindowAttributes(overlay, 0, 238, LWA_ALPHA);
+    let editor = Editor::new(h, dpi);
     let shared = Link::create();
     shared.lock().unwrap().view.muted = muted;
     Link::toggle(&shared);
     let v = shared.lock().unwrap().view.clone();
-    let show = v.settings.overlay;
     APP.with(|app| {
         let _ = app.set(App {
             shared,
+            editor,
             overlay,
             dpi,
             hover: Cell::new(NONE),
@@ -1785,11 +1862,17 @@ pub unsafe fn run() {
     });
     SetTimer(h, 1, 40, None);
     ShowWindow(h, SW_SHOW);
-    if show {
-        ShowWindow(overlay, SW_SHOWNOACTIVATE);
-    }
+    APP.with(|a| a.get().unwrap().place_overlay(true));
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        if msg.hwnd != h
+            && IsChild(h, msg.hwnd) != 0
+            && msg.message == WM_KEYDOWN
+            && matches!(msg.wParam as u16, VK_TAB | VK_ESCAPE | VK_RETURN)
+        {
+            SendMessageW(h, WM_KEYDOWN, msg.wParam, msg.lParam);
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

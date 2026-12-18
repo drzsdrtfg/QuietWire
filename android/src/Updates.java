@@ -2,7 +2,7 @@ package app.quietwire.usb;
 
 import android.app.*;
 import android.content.*;
-import android.content.pm.PackageInstaller;
+import android.content.pm.*;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -76,7 +76,7 @@ public final class Updates {
                 in.readFully(key);
             }
             Release next=Release.latest(key);
-            int installed=owner.getPackageManager().getPackageInfo(owner.getPackageName(),0).versionCode;
+            long installed=codeOf(owner.getPackageManager().getPackageInfo(owner.getPackageName(),0));
             return ()->{
                 if(next.code<=installed)notice("You have the latest Android version.");
                 else {offer=next;confirm();}
@@ -87,7 +87,7 @@ public final class Updates {
         if(offer==null || MicService.current!=null || busy())return;
         boolean allowed=owner.getPackageManager().canRequestPackageInstalls();
         new AlertDialog.Builder(owner).setTitle("QuietWire "+offer.version)
-            .setMessage(allowed?"Download the signed APK from GitHub and open Android’s update confirmation?":
+            .setMessage(allowed?"Download from GitHub and verify the update? Android will ask you to confirm installation.":
                 "To install this update, allow QuietWire to request app installs in Android settings. You can turn this off again afterwards.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton(allowed?"Download":"Open settings",(d,i)->{
@@ -102,6 +102,7 @@ public final class Updates {
     private void download(Release next){
         start("Downloading and verifying…",()->{
             byte[] apk=next.download();
+            verifyIdentity(apk,next);
             return ()->{
                 if(MicService.current!=null || owner.isDestroyed())return;
                 try {install(apk);}
@@ -109,11 +110,38 @@ public final class Updates {
             };
         });
     }
+    private static android.content.pm.Signature[] signers(PackageInfo info) {
+        if(Build.VERSION.SDK_INT>=28)
+            return info.signingInfo==null?null:info.signingInfo.getApkContentsSigners();
+        return info.signatures;
+    }
+    private static long codeOf(PackageInfo info) {
+        return Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
+    }
+    // Parse only after verifying the signed release hash. The same bytes stay
+    // in memory for PackageInstaller. No external storage or shared file URI.
+    private void verifyIdentity(byte[] apk,Release next) throws Exception {
+        File file=File.createTempFile("update-",".apk",owner.getCacheDir());
+        try {
+            try(FileOutputStream output=new FileOutputStream(file)){output.write(apk);}
+            PackageManager pm=owner.getPackageManager();
+            int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
+            PackageInfo current=pm.getPackageInfo(owner.getPackageName(),flags);
+            PackageInfo incoming=pm.getPackageArchiveInfo(file.getAbsolutePath(),flags);
+            if(incoming==null || !owner.getPackageName().equals(incoming.packageName)
+                || !next.version.equals(incoming.versionName) || codeOf(incoming)!=next.code
+                || codeOf(incoming)<=codeOf(current))throw new SignatureException();
+            android.content.pm.Signature[] a=signers(current), b=signers(incoming);
+            if(a==null || b==null || a.length!=1 || b.length!=1 || !a[0].equals(b[0]))
+                throw new SignatureException();
+        } finally { file.delete(); }
+    }
     private void install(byte[] apk) throws IOException {
         PackageInstaller installer=owner.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(owner.getPackageName());
         params.setSize(apk.length);
+        if(Build.VERSION.SDK_INT>=33)params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE);
         if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         int id=installer.createSession(params);
         boolean committed=false;
@@ -151,7 +179,9 @@ public final class Updates {
                 });
             } else {
                 active.clear();u.sessionId=-1;
-                if(status!=PackageInstaller.STATUS_SUCCESS)
+                if(status==PackageInstaller.STATUS_FAILURE_BLOCKED)
+                    u.foreground(()->u.notice("Android blocked this update. Leave Play Protect enabled and report the exact warning and version to the developer. Your current app is unchanged."));
+                else if(status!=PackageInstaller.STATUS_SUCCESS)
                     u.foreground(()->u.notice("Update cancelled or rejected by Android. Your current version is unchanged."));
             }
         }

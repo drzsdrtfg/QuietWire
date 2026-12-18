@@ -2,13 +2,13 @@
 
 An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+. Use a USB data cable to stream your phone’s microphone to Windows. QuietWire uses Android’s **USB MIDI** mode. Leave USB debugging off.
 
-**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.4.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.4.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.4.0) · [Security notes](SECURITY.md)
+**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.5.0) · [Security notes](SECURITY.md)
 
 ![QuietWire with automatic speech level, the DPDFNet2 HR model and headphone monitoring](docs/windows.png)
 
 ## First connection
 
-1. **Open QuietWire.exe.** The offline DPDFNet2 HR speech model is built in. Windows starts looking for the phone immediately. No setup script or ADB tools are needed. Scan the QR code on the Windows screen to install or update the phone app. For offline setup, choose **Save APK**, copy it to the phone in File transfer mode, and open the file there. Install **Android 1.4** for in-app updates and the new session recovery features.
+1. **Open QuietWire.exe.** The offline DPDFNet2 HR speech model is built in. Windows starts looking for the phone immediately. No setup script or ADB tools are needed. Scan the QR code on the Windows screen to install or update the phone app. For offline setup, choose **Save APK**, copy it to the phone in File transfer mode, and open the file there.
 2. **Plug in the phone.** Tap **Choose MIDI & pair** in QuietWire on Android. Select **USB → MIDI**, then return to the app. If your phone restricts the shortcut, tap its USB notification and select **MIDI** under **Use USB for**. Some phones reset this choice on unplug. Charging and file transfer modes won’t work.
 3. **Pair on Android.** Tap **Pair with PC** if needed, and allow microphone access. Check the six digits on both screens. Only tap **Codes match** if they are identical. Otherwise tap **Stop**.
 4. **Select CABLE Output (VB-Audio Virtual Cable)** as the microphone in your calling app. Keep your regular speakers or headphones as the playback device.
@@ -17,20 +17,33 @@ An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+.
 
 ## Updates
 
-**Using an earlier version?** Replace the Windows EXE and install Android 1.4 over your existing app once. Keep your saved settings. The Android installer checks the signing certificate.
+**Already using 1.4 or newer?** Update directly in each app. For older versions, replace the EXE and install the new APK over the existing app once to keep your settings.
 
 - **Windows** — Click **Updates** and confirm the GitHub check. If a newer version is available, choose whether to download it. End the microphone session before confirming installation. The app keeps the previous EXE alongside it as a versioned `.bak` file and restarts. The app folder must be writable.
 - **Android** — Stop the mic and tap **Check GitHub for updates**. If an update is available, Android may ask you to allow installs from QuietWire. Approve the download and confirm the system installer. You can turn off that permission afterwards.
 
-Both apps verify the release signature and the downloaded file. Checks happen only on request. The public Windows EXE has no Authenticode signature and Windows may show a SmartScreen warning. [How update verification works](SECURITY.md#updates)
+Both apps verify the release signature and the downloaded file. Starting with 1.5, Android also checks the APK package name, version and signing certificate before requesting installation. Checks happen only on request. The public Windows EXE has no Authenticode signature and Windows may show a SmartScreen warning. [How update verification works](SECURITY.md#updates)
 
-**Upgrading from 1.0?** Replace the EXE and update the APK in place. Turn off USB debugging and revoke old debugging authorizations if you no longer need them. Version 1.0 used a different protocol. The 1.4 EXE accepts 1.1 phones in Voice and Lossless modes.
+**If Play Protect flags the APK as harmful or blocks installation, stop and leave Play Protect enabled.** A user reported this on version 1.4.0. The cause is unconfirmed. See [how to report a warning](SECURITY.md#play-protect).
+
+**Upgrading from 1.0?** Replace the EXE and update the APK in place. Turn off USB debugging and revoke old debugging authorizations if you no longer need them. Version 1.0 used a different protocol. The 1.5 EXE accepts 1.1 phones in Voice and Lossless modes.
 
 ## Controls
 
 - Tap **AltGr** by itself or click the microphone to mute. A mute set on Android can only be released on the phone. Enable **Start muted** to join with capture off.
 - Toggle **Mic overlay** to keep your status above other windows while minimized. Exclusive fullscreen games can cover it.
 - Tap **Stop**, disconnect in Windows, or unplug the cable to end a session. Press Escape to stop waiting on Windows. Windows returns to listening for new pairing requests after the phone stops or the cable disconnects. A fresh confirmation is always required. Relaunch the EXE to resume detection after stopping on Windows.
+
+### Customize your microphone status
+
+Open **Mic overlay → Customize**. For a small crossed-out microphone that appears only while muted during a session, select **Icon → Muted only → Save overlay**. Leave the overlay switch on.
+
+![QuietWire overlay editor showing an icon only while muted](docs/overlay.png)
+
+- Choose **Badge**, **Icon**, **Dot** or **Text**. Preview both states as you adjust size, opacity, colors and labels.
+- Select **Always**, **Connected** or **Muted only**. The first option also shows connection status while idle. The second keeps the overlay visible throughout a paired session.
+- Drag the marker to position the overlay, or use the arrow keys while the map is focused. Click **Display** to cycle between monitors when more than one is available.
+- **Save overlay** keeps the settings on this PC. **Cancel** or **Esc** restores the previous appearance. **Reset defaults** lets you preview the original style before saving.
 
 ## Hear yourself and troubleshoot gaps
 

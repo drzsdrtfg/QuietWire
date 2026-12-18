@@ -1,4 +1,4 @@
-QuietWire 1.4.0   /   Android USB microphone for Windows
+QuietWire 1.5.0   /   Android USB microphone for Windows
 ======================================================
 
 Open QuietWire.exe. Windows starts looking for your phone immediately.
@@ -7,7 +7,7 @@ You do not need a ZIP, setup script, ADB or USB debugging.
 First use
   Scan the QR code in QuietWire with the phone's camera. Install or
   update the Android app from the QuietWire GitHub release. Install
-  Android 1.4 for updates. For offline setup click Save APK, transfer the
+  QuietWire 1.5 for Android. For offline setup click Save APK, transfer the
   file to Android using File transfer, then open it to install.
   The old 1.0 app cannot pair with this version.
   If you enabled USB debugging for 1.0, you can now turn it off.
@@ -20,9 +20,12 @@ First use
 
 Updates
   Click Updates on Windows or Check GitHub for updates on Android.
-  Checks only run on request. On Windows, disconnect before installing.
+  Available from version 1.4 onward. Checks only run on request.
+  On Windows, disconnect before installing.
   On Android, allow QuietWire to request installs if asked and approve
   the system prompt. You can revoke this permission after installation.
+  If Play Protect flags or blocks the APK, stop and keep protection on.
+  Report the version and exact warning, without sharing pairing codes.
 
 Connect
   1. Plug one phone into your PC with a USB data cable. Unlock it.
@@ -41,6 +44,9 @@ Mute and audio
   can only be released on the phone. Start muted keeps capture off at
   the start of each session. Stop or unplug to end the session.
   Mic overlay shows your status above other apps when minimized.
+  Choose Customize to set the style, labels, size, colors and opacity.
+  For just a muted mic, choose Icon and Muted only. Drag the marker to
+  set the position. Click Display to switch monitors. Click Save overlay.
   Exclusive fullscreen games may cover it.
   Click Voice model to choose a model. Studio and Light are built in.
   Strong uses the optional DeepFilterNet3 CPU plugin. Select Strong,

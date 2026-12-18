@@ -1,7 +1,10 @@
+param([switch]$Studio)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 # Include license texts in the Windows ZIP. Never add keys, settings or build tools.
-$deps=(cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages
+$features=@()
+if ($Studio) {$features=@('--features','studio')}
+$deps=(cargo metadata --locked @features --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages
 if (!$deps) {throw 'No dependencies found'}
 $notices=foreach ($pkg in $deps) {
     if ($pkg.name -eq 'quietwire') { continue }
@@ -23,5 +26,11 @@ if (!$apk.StartsWith('PK') -or !$app.Contains($apk)) {throw 'Build Android first
 $files='dist\QuietWire.exe','dist\ThirdParty.txt','Setup.txt','Get-Strong.ps1','LICENSE'
 Compress-Archive -LiteralPath $files -DestinationPath dist\QuietWire-Windows-x64.zip -Force
 $items='dist\QuietWire-Windows-x64.zip','dist\QuietWire.apk','dist\QuietWire.exe','dist\ThirdParty.txt'
+if ($Studio) {
+    $bundle=$latin.GetString([IO.File]::ReadAllBytes((Resolve-Path 'dist\QuietWire-Studio.exe')))
+    if (!$bundle.Contains($apk) -or $bundle.Length -lt 31000000) { throw 'Studio EXE missing model or matching APK' }
+    Copy-Item -LiteralPath '.build\studio\StudioNotices.txt' -Destination 'dist\StudioNotices.txt' -Force
+    $items+='dist\QuietWire-Studio.exe','dist\StudioNotices.txt'
+}
 Get-FileHash -LiteralPath $items -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt -Encoding ASCII
 Get-Content dist\SHA256SUMS.txt

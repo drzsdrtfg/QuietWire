@@ -1,13 +1,13 @@
-QuietWire 1.2   /   Android USB microphone for Windows
+QuietWire 1.3   /   Android USB microphone for Windows
 ======================================================
 
-Open QuietWire.exe. It starts looking for your phone immediately.
+Open QuietWire-Studio.exe or QuietWire.exe. Windows starts looking for your phone immediately.
 You do not need a ZIP, setup script, ADB or USB debugging.
 
 First use
   Scan the QR code in QuietWire with the phone's camera. Install or
-  update the Android app from the QuietWire GitHub release. Update
-  both devices to 1.2. For offline setup click Save APK, transfer the
+  update the Android app from the QuietWire GitHub release. Android
+  1.2 still works. For offline setup click Save APK, transfer the
   file to Android using File transfer, then open it to install.
   The old 1.0 app cannot pair with this version.
   If you enabled USB debugging for 1.0, you can now turn it off.
@@ -36,14 +36,23 @@ Mute and audio
   the start of each session. Stop or unplug to end the session.
   Mic overlay shows your status above other apps when minimized.
   Exclusive fullscreen games may cover it.
-  Click Noise suppression to cycle modes. Light uses RNNoise. Strong
+  Click Voice model to choose a model. Light uses RNNoise. Strong
   uses the optional DeepFilterNet3 CPU plugin. See the README or run
   Get-Strong.ps1 from the optional ZIP to install the verified plugin.
-  Start at 0 dB. For full 16-bit PCM, pick Audio mode > Lossless on
+  For full 16-bit PCM, pick Audio mode > Lossless on
   Android before pairing. Voice sends compressed 48 kHz audio.
   To hear yourself, open Listen to myself and select the output used by
   your headphones. Start at low volume. You can reopen this menu to
   change volume or stop listening. Disconnect turns monitoring off.
+
+For a louder voice
+  In the Studio EXE choose Voice model > Studio for DPDFNet2 HR.
+  It cleans speech before the boost. Choose Natural under Studio tone.
+  Turn on Auto level. Start at -16 dB and move right towards -12 dB
+  for louder speech. Switch it off for manual gain up to +36 dB.
+  Peak guard limits loud sounds. If it is working constantly, lower
+  the target. Boosting also raises residual noise. Listen at low volume.
+  For more bass try Warm. For more articulation try Clear.
 
 If your voice cuts out
   Click Audio diagnostics or the counters above the mic controls.

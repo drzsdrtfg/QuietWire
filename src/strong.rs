@@ -1,4 +1,5 @@
-//! Optional DeepFilterNet3 low-latency Windows LADSPA plugin.
+//! Isolated worker client for DeepFilterNet3 and DPDFNet2 HR.
+//! The optional DeepFilterNet3 LADSPA host follows the common client.
 //! The child receives one 10 ms block at a time over anonymous pipes.
 //! Give each stream a fresh process because the plugin owns a permanent worker thread.
 use ring::digest::{Context, SHA256};
@@ -15,7 +16,7 @@ use std::{
 use windows_sys::Win32::System::LibraryLoader::*;
 
 const HASH: &str = "F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04";
-const FAIL: &str = "Strong mode failed. Select Light or check DeepFilter.dll.";
+const FAIL: &str = "Voice model failed. Choose Light or Off and reconnect.";
 fn path() -> io::Result<std::path::PathBuf> {
     let beside = std::env::current_exe()?.with_file_name("DeepFilter.dll");
     if !beside.exists() {
@@ -34,18 +35,24 @@ fn path() -> io::Result<std::path::PathBuf> {
 pub fn installed() -> bool {
     path().is_ok_and(|p| p.is_file())
 }
-pub struct Strong {
+pub struct Worker {
+    pub studio: bool,
     child: Child,
     tx: ChildStdin,
     rx: Receiver<[u8; 960]>,
     ready: bool,
     started: Instant,
 }
-impl Strong {
-    pub fn spawn() -> Result<Self, &'static str> {
+impl Worker {
+    pub fn spawn(studio: bool) -> Result<Self, &'static str> {
         let exe = std::env::current_exe().map_err(|_| FAIL)?;
         let mut child = Command::new(&exe)
-            .arg("--strong-worker")
+            .arg(if studio {
+                "--studio-worker"
+            } else {
+                "--strong-worker"
+            })
+            .env("ORT_DISABLE_TELEMETRY", "1")
             .current_dir(exe.parent().ok_or(FAIL)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -74,6 +81,7 @@ impl Strong {
         });
         Ok(Self {
             child,
+            studio,
             tx,
             rx,
             ready: false,
@@ -100,7 +108,7 @@ impl Strong {
             .map_err(|_| FAIL)
     }
 }
-impl Drop for Strong {
+impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();

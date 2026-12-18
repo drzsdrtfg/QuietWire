@@ -26,13 +26,13 @@ const RED: u32 = 0xff858b;
 const EDGE: u32 = 0x303437;
 const AMBER: u32 = 0xffd18c;
 const TRANSPARENT_KEY: u32 = 0x010101;
-const TARGETS: [(i32, i32, i32, i32); 18] = [
+const TARGETS: [(i32, i32, i32, i32); 20] = [
     (52, 379, 280, 52),
-    (391, 381, 344, 68),
-    (391, 242, 344, 67),
+    (391, 400, 344, 57),
+    (391, 231, 344, 56),
     (390, 185, 34, 40),
     (703, 185, 34, 40),
-    (391, 311, 344, 67),
+    (391, 344, 344, 56),
     (517, 15, 114, 35),
     (655, 10, 46, 43),
     (706, 10, 46, 43),
@@ -45,6 +45,8 @@ const TARGETS: [(i32, i32, i32, i32); 18] = [
     (619, 506, 112, 38),
     (79, 328, 226, 32),
     (270, 13, 220, 40),
+    (391, 287, 344, 57),
+    (512, 148, 140, 38),
 ];
 const NONE: usize = 99;
 
@@ -526,7 +528,7 @@ impl Canvas {
         self.wave(27, 34, MINT);
         self.label("QuietWire", 65, 12, 128, 41, 23, true, TEXT, false);
         self.box_(190, 21, 61, 24, 9, 0x222b21);
-        self.label("v1.2", 190, 20, 61, 25, 13, true, MINT, true);
+        self.label("v1.3", 190, 20, 61, 25, 13, true, MINT, true);
         let diagnostics = if v.live {
             format!(
                 "{:02}:{:02}   ·   {} lost   ·   {} resets",
@@ -586,7 +588,18 @@ impl Canvas {
         self.line(&[(724, 26), (736, 38)], 2, TEXT);
         self.line(&[(736, 26), (724, 38)], 2, TEXT);
         self.hero(a, v);
-        self.label("Input level", 393, 76, 160, 29, 16, true, TEXT, false);
+        self.label("Output level", 393, 76, 128, 29, 16, true, TEXT, false);
+        let live = v.live && !v.muted && !v.phone_muted;
+        let (meter, color) = if live && v.reduction > 0 {
+            (format!("Peak guard  −{} dB", v.reduction), AMBER)
+        } else if live && v.settings.auto {
+            (format!("Gain  {:+} dB", v.boost), MINT)
+        } else if v.settings.auto || v.settings.gain > 0 || v.settings.tone > 0 {
+            ("Peak guard on".into(), DIM)
+        } else {
+            (String::new(), DIM)
+        };
+        self.label(&meter, 515, 76, 142, 29, 13, false, color, true);
         let db = if !v.live || v.peak == 0 || v.muted {
             "−∞ dB".into()
         } else {
@@ -614,8 +627,57 @@ impl Canvas {
                 },
             );
         }
-        self.label("Mic gain", 393, 151, 145, 30, 16, true, TEXT, false);
-        let gain = v.settings.gain;
+        let auto = v.settings.auto;
+        self.label(
+            if auto { "Speech target" } else { "Mic gain" },
+            393,
+            151,
+            117,
+            30,
+            16,
+            true,
+            TEXT,
+            false,
+        );
+        self.box_(
+            518,
+            151,
+            129,
+            30,
+            9,
+            if auto {
+                0x283825
+            } else if hover == 19 {
+                0x353b3d
+            } else {
+                CARD
+            },
+        );
+        self.label(
+            "Auto level",
+            522,
+            151,
+            79,
+            30,
+            14,
+            true,
+            if auto { MINT } else { DIM },
+            true,
+        );
+        self.box_(606, 157, 33, 18, 9, if auto { MINT } else { EDGE });
+        self.box_(
+            if auto { 623 } else { 608 },
+            159,
+            14,
+            14,
+            7,
+            if auto { BG } else { TEXT },
+        );
+        let gain = if auto {
+            v.settings.target
+        } else {
+            v.settings.gain
+        };
         let level = if gain == 0 {
             "0 dB".into()
         } else {
@@ -637,7 +699,11 @@ impl Canvas {
             );
         }
         self.box_(432, 202, 261, 6, 3, EDGE);
-        let extent = (gain + 12) * 261 / 30;
+        let extent = if auto {
+            (gain + 24) * 261 / 12
+        } else {
+            (gain + 12) * 261 / 48
+        };
         if extent > 0 {
             self.box_(432, 202, extent, 6, 3, MINT);
         }
@@ -649,24 +715,35 @@ impl Canvas {
             9,
             if hover == 9 { MINT } else { TEXT },
         );
-        for y in [239, 310, 380] {
+        for y in [230, 287, 344, 400] {
             self.box_(393, y, 340, 1, 0, 0x292c2e);
         }
         for (id, y, title, sub) in [
             (
                 2,
-                275,
-                "Noise suppression",
+                259,
+                "Voice model",
                 match v.settings.noise {
+                    3 => "DPDFNet2 HR  ·  48 kHz",
                     2 => "DeepFilterNet3",
                     1 => "RNNoise",
                     _ => "Unprocessed",
                 },
             ),
-            (5, 345, "Mic overlay", "Keep status above other apps"),
+            (
+                18,
+                316,
+                "Studio tone",
+                if v.settings.tone == 0 {
+                    "No tone shaping"
+                } else {
+                    "EQ and de-esser"
+                },
+            ),
+            (5, 372, "Mic overlay", "Keep status above apps"),
             (
                 1,
-                416,
+                429,
                 if v.locked {
                     "Phone mute active"
                 } else if v.muted {
@@ -696,6 +773,19 @@ impl Canvas {
                 }
                 self.line(&[(392, y + 10), (420, y - 10)], 4, BG);
                 self.line(&[(392, y + 10), (420, y - 10)], 2, DIM);
+            } else if id == 18 {
+                for (i, offset) in [-6, 5, -2].into_iter().enumerate() {
+                    let x = 398 + 8 * i as i32;
+                    self.box_(x, y - 10, 2, 20, 1, DIM);
+                    self.box_(
+                        x - 2,
+                        y + offset - 3,
+                        6,
+                        6,
+                        3,
+                        if v.settings.tone == 0 { DIM } else { MINT },
+                    );
+                }
             } else if id == 5 {
                 self.box_(394, y - 9, 22, 17, 4, DIM);
                 self.box_(396, y - 7, 18, 13, 3, BG);
@@ -711,7 +801,7 @@ impl Canvas {
             }
             self.label(title, 435, y - 25, 244, 26, 16, true, col, false);
             self.label(sub, 435, y + 1, 245, 23, 14, false, DIM, false);
-            if id == 2 {
+            if id == 2 || id == 18 {
                 self.box_(
                     639,
                     y - 16,
@@ -721,10 +811,15 @@ impl Canvas {
                     if hover == id { 0x41494f } else { EDGE },
                 );
                 self.label(
-                    match v.settings.noise {
-                        2 => "Strong",
-                        1 => "Light",
-                        _ => "Off",
+                    if id == 18 {
+                        ["Off", "Natural", "Warm", "Clear"][v.settings.tone as usize]
+                    } else {
+                        match v.settings.noise {
+                            3 => "Studio",
+                            2 => "Strong",
+                            1 => "Light",
+                            _ => "Off",
+                        }
                     },
                     641,
                     y - 16,
@@ -732,7 +827,11 @@ impl Canvas {
                     32,
                     14,
                     true,
-                    if v.settings.noise == 0 { TEXT } else { MINT },
+                    if (id == 2 && v.settings.noise == 0) || (id == 18 && v.settings.tone == 0) {
+                        TEXT
+                    } else {
+                        MINT
+                    },
                     true,
                 );
                 self.line(&[(715, y - 4), (719, y), (715, y + 4)], 2, DIM);
@@ -957,6 +1056,85 @@ unsafe fn menu_item(menu: HMENU, id: usize, label: &str, selected: bool) {
 }
 
 impl App {
+    unsafe fn profile(&self, window: HWND, model: bool) {
+        let snapshot = self.last.borrow().settings.clone();
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let current = if model { snapshot.noise } else { snapshot.tone };
+        let items = if model {
+            [
+                "Off    ·    No noise suppression",
+                "Light    ·    RNNoise",
+                "Strong    ·    DeepFilterNet3",
+                "Studio    ·    DPDFNet2 HR",
+            ]
+        } else {
+            [
+                "Off    ·    No tone shaping",
+                "Natural    ·    Gentle presence",
+                "Warm    ·    Fuller low mids",
+                "Clear    ·    More articulation",
+            ]
+        };
+        menu_item(
+            menu,
+            0,
+            if model {
+                "Clean speech before boosting"
+            } else {
+                "Voice EQ and sibilance control"
+            },
+            false,
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        for (i, name) in items.iter().enumerate() {
+            let item = match (model, i) {
+                (true, 2) if !crate::strong::installed() => "Strong    ·    Plugin required",
+                (true, 3) if !cfg!(feature = "studio") => "Studio    ·    Get Studio edition…",
+                _ => name,
+            };
+            menu_item(menu, i + 1, item, current == i as u8);
+        }
+        let mut pt = POINT {
+            x: scale(420, self.dpi),
+            y: scale(if model { 283 } else { 342 }, self.dpi),
+        };
+        ClientToScreen(window, &mut pt);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            0,
+            window,
+            null(),
+        ) as usize;
+        DestroyMenu(menu);
+        if !(1..=4).contains(&id) {
+            return;
+        }
+        let value = (id - 1) as u8;
+        if model && value == 3 && !cfg!(feature = "studio") {
+            if MessageBoxW(window,w!("The Studio edition includes the 48 kHz DPDFNet2 speech model and runs offline. Close this app before opening QuietWire-Studio.exe.\n\nOpen the GitHub release page?"),w!("Get QuietWire Studio"),MB_YESNO)==IDYES{
+                windows_sys::Win32::UI::Shell::ShellExecuteW(window,w!("open"),w!("https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.3.0"),null(),null(),SW_SHOWNORMAL);
+            }
+            return;
+        }
+        if model && value == 2 && !crate::strong::installed() {
+            MessageBoxW(window,w!("Strong requires the optional DeepFilterNet3 plugin. Run Get-Strong.ps1 from the Windows ZIP to install it."),w!("Optional model"),MB_OK);
+            return;
+        }
+        let mut link = self.shared.lock().unwrap();
+        let s = &mut link.view.settings;
+        if model {
+            s.noise = value;
+        } else {
+            s.tone = value;
+        }
+        s.save();
+    }
     unsafe fn listen(&self, window: HWND) {
         let snapshot = self.last.borrow().clone();
         let endpoints = crate::audio::monitor_choices().unwrap_or_default();
@@ -1050,6 +1228,11 @@ impl App {
         v.busy && !v.live && v.code.is_empty()
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 2 || id == 18 {
+            self.profile(window, id == 2);
+            self.update(window);
+            return;
+        }
         if id == 12 {
             self.listen(window);
             self.update(window);
@@ -1088,7 +1271,7 @@ impl App {
         if id == 0 {
             Link::toggle(&self.shared);
         } else if id == 6 {
-            MessageBoxW(window,w!("1. Scan the QR code to install or update QuietWire. For offline setup, click Save APK and copy it to the phone in File transfer mode.\n\n2. Open QuietWire on Android. Tap Choose MIDI & pair or tap the USB notification and select MIDI. Return to QuietWire. Leave USB debugging off.\n\n3. Tap Pair with PC if prompted. Allow microphone access. Confirm only if the codes match.\n\n4. Use CABLE Output in your calling app. To hear yourself, select your headphones under Listen to myself. Start at low volume.\n\nChoppy audio? Select Stable. For missing USB frames, try Protected on Android before pairing. Click Audio diagnostics for details."),w!("QuietWire 1.2  ·  Setup"),MB_OK);
+            MessageBoxW(window,w!("1. Scan the QR code to install or update QuietWire. For offline setup, click Save APK and copy it to the phone in File transfer mode.\n\n2. Open QuietWire on Android. Tap Choose MIDI & pair or tap the USB notification and select MIDI. Return to QuietWire. Leave USB debugging off.\n\n3. Tap Pair with PC if prompted. Allow microphone access. Confirm only if the codes match.\n\n4. Use CABLE Output in your calling app. To hear yourself, select your headphones under Listen to myself. Start at low volume.\n\nFor a louder voice, turn on Auto level. Start at −16 dB and move right to raise the speech target. Peak guard limits loud sounds. Use headphones at low volume.\n\nChoppy audio? Select Stable. For missing USB frames, try Protected on Android before pairing. Click Audio diagnostics for details."),w!("QuietWire 1.3  ·  Setup"),MB_OK);
         } else {
             let mut link = self.shared.lock().unwrap();
             let v = &mut link.view;
@@ -1100,19 +1283,15 @@ impl App {
                     v.muted = !v.muted;
                     v.peak = 0;
                 }
-                2 => {
-                    if v.settings.noise == 1 && !crate::strong::installed() {
-                        v.settings.noise = 0;
-                        v.settings.save();
-                        drop(link);
-                        self.update(window);
-                        MessageBoxW(window,w!("For Strong mode, run Get-Strong.ps1 from the Windows ZIP, then choose Strong. Noise suppression is now off. Click the row again for Light."),w!("Optional DeepFilterNet3 plugin"),MB_OK);
-                        return;
+                3 | 4 => {
+                    let step = if id == 3 { -1 } else { 1 };
+                    if v.settings.auto {
+                        v.settings.target = (v.settings.target + step).clamp(-24, -12);
+                    } else {
+                        v.settings.gain = (v.settings.gain + 3 * step).clamp(-12, 36);
                     }
-                    v.settings.noise = (v.settings.noise + 1) % 3;
                 }
-                3 => v.settings.gain = (v.settings.gain - 3).max(-12),
-                4 => v.settings.gain = (v.settings.gain + 3).min(18),
+                19 => v.settings.auto = !v.settings.auto,
                 5 => v.settings.overlay = !v.settings.overlay,
                 13..=15 => v.settings.buffer = (id - 13) as u8,
                 _ => return,
@@ -1126,7 +1305,13 @@ impl App {
     unsafe fn slider(&self, h: HWND, l: LPARAM, save: bool) {
         let x = (l as i16 as i32) * 96 / self.dpi;
         let mut link = self.shared.lock().unwrap();
-        link.view.settings.gain = ((x - 432).clamp(0, 261) * 30 + 130) / 261 - 12;
+        let s = &mut link.view.settings;
+        let x = (x - 432).clamp(0, 261);
+        if s.auto {
+            s.target = (x * 12 + 130) / 261 - 24;
+        } else {
+            s.gain = (x * 48 + 130) / 261 - 12;
+        }
         if save {
             link.view.settings.save();
         }
@@ -1285,9 +1470,11 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                         7,
                         8,
                         if a.showing_setup() { 16 } else { 0 },
+                        19,
                         3,
                         4,
                         2,
+                        18,
                         5,
                         1,
                         12,

@@ -17,6 +17,9 @@ pub struct Settings {
     pub noise: u8,
     pub gain: i32,
     pub buffer: u8,
+    pub auto: bool,
+    pub target: i32,
+    pub tone: u8,
 }
 impl Settings {
     fn path() -> Option<std::path::PathBuf> {
@@ -33,6 +36,7 @@ impl Settings {
             overlay: parts.next() != Some("0"),
             noise: match parts.next() {
                 Some("0") => 0,
+                Some("3") | None if cfg!(feature = "studio") => 3,
                 Some("2") if crate::strong::installed() => 2,
                 _ => 1,
             },
@@ -40,12 +44,26 @@ impl Settings {
                 .next()
                 .and_then(|v| v.parse::<i32>().ok())
                 .unwrap_or(0)
-                .clamp(-12, 18),
+                .clamp(-12, 36),
             buffer: parts
                 .next()
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(0)
                 .min(2),
+            auto: parts
+                .next()
+                .map(|n| n == "1")
+                .unwrap_or(cfg!(feature = "studio")),
+            target: parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-16i32)
+                .clamp(-24, -12),
+            tone: parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(u8::from(cfg!(feature = "studio")))
+                .min(3),
         }
     }
     pub fn save(&self) {
@@ -53,8 +71,14 @@ impl Settings {
             let _ = std::fs::write(
                 path,
                 format!(
-                    "{} {} {} {}",
-                    self.overlay as u8, self.noise, self.gain, self.buffer
+                    "{} {} {} {} {} {} {}",
+                    self.overlay as u8,
+                    self.noise,
+                    self.gain,
+                    self.buffer,
+                    self.auto as u8,
+                    self.target,
+                    self.tone
                 ),
             );
         }
@@ -85,6 +109,8 @@ pub struct View {
     pub info: &'static str,
     pub code: String,
     pub peak: u32,
+    pub boost: i32,
+    pub reduction: u32,
 }
 impl View {
     pub fn new() -> Self {
@@ -111,6 +137,8 @@ impl View {
             info: "Starting the USB connection…",
             code: String::new(),
             peak: 0,
+            boost: 0,
+            reduction: 0,
         }
     }
     pub fn status(&self) -> &'static str {
@@ -290,7 +318,8 @@ fn stream(
     let mut applied = None;
     let mut recovered = 0u32;
     let mut output_errors = 0u32;
-    let mut strong = None;
+    let mut worker: Option<crate::strong::Worker> = None;
+    let mut previous_model = None;
     let mut last = None;
     let mut sent = Instant::now();
     let mut received = Instant::now();
@@ -306,7 +335,7 @@ fn stream(
             }
             (
                 link.view.muted,
-                link.view.settings.noise == 2,
+                link.view.settings.noise,
                 link.view.monitor.clone(),
                 link.view.settings.buffer,
             )
@@ -355,15 +384,19 @@ fn stream(
                     output.mute().map_err(|_| AUDIO)?;
                 }
                 voice = Voice::default();
-                strong = None;
+                worker = None;
             }
             last = Some(muted);
             sent = Instant::now();
         }
-        if !enhance {
-            strong = None
-        } else if strong.is_none() {
-            strong = Some(crate::strong::Strong::spawn()?);
+        if previous_model != Some(enhance) {
+            voice = Voice::default();
+            previous_model = Some(enhance);
+        }
+        if enhance < 2 {
+            worker = None;
+        } else if worker.as_ref().is_none_or(|w| w.studio != (enhance == 3)) {
+            worker = Some(crate::strong::Worker::spawn(enhance == 3)?);
         }
         if received.elapsed() >= Duration::from_millis(1800) {
             return Err(LOST);
@@ -441,7 +474,7 @@ fn stream(
                     out.mute().map_err(|_| AUDIO)?;
                 }
                 voice = Voice::default();
-                strong = None;
+                worker = None;
             }
             paused = true;
             continue;
@@ -454,18 +487,32 @@ fn stream(
         continuous = true;
         for block in blocks.into_iter().flatten() {
             let pcm = crate::codec::decode(block)?;
-            let (audio, peak) = if settings.noise == 2 {
-                let Some(processor) = strong.as_mut() else {
+            if settings.noise != enhance {
+                continue;
+            }
+            let cleaned = if settings.noise >= 2 {
+                let Some(processor) = worker.as_mut() else {
                     continue;
                 };
                 let Some(filtered) = processor.process(&pcm)? else {
-                    shared.lock().unwrap().view.info = "Loading DeepFilterNet3…";
+                    shared.lock().unwrap().view.info = if processor.studio {
+                        "Loading DPDFNet2 HR…"
+                    } else {
+                        "Loading DeepFilterNet3…"
+                    };
                     continue;
                 };
-                voice.render(&filtered, false, settings.gain)
+                filtered
             } else {
-                voice.render(&pcm, settings.noise == 1, settings.gain)
+                pcm
             };
+            let (audio, peak) = voice.render(
+                &cleaned,
+                settings.noise == 1,
+                settings.gain,
+                settings.auto.then_some(settings.target),
+                settings.tone,
+            );
             let mut link = shared.lock().unwrap();
             if !link.view.muted && !link.stop {
                 if let Some(output) = cable.as_mut() {
@@ -512,6 +559,11 @@ fn stream(
                     }
                 }
                 link.view.recovered = recovered;
+                link.view.boost = voice.level.boost;
+                link.view.reduction = voice
+                    .level
+                    .reduction
+                    .max(link.view.reduction.saturating_sub(1));
                 link.view.peak = peak.max(link.view.peak * 92 / 100);
             }
         }

@@ -1,13 +1,21 @@
-use crate::protocol::SAMPLES;
+use crate::{level::Level, protocol::SAMPLES};
 use nnnoiseless::DenoiseState;
 
 #[derive(Default)]
 pub struct Voice {
+    pub level: Level,
     model: Option<Box<DenoiseState<'static>>>,
 }
 
 impl Voice {
-    pub fn render(&mut self, pcm: &[u8], noise: bool, db: i32) -> ([u8; 960], u32) {
+    pub fn render(
+        &mut self,
+        pcm: &[u8],
+        noise: bool,
+        db: i32,
+        target: Option<i32>,
+        style: u8,
+    ) -> ([u8; 960], u32) {
         assert_eq!(pcm.len(), 960);
         let mut input = [0f32; SAMPLES];
         for (x, pair) in input.iter_mut().zip(pcm.as_chunks::<2>().0) {
@@ -16,6 +24,9 @@ impl Voice {
         let mut filtered = [0f32; SAMPLES];
         let signal = if noise {
             let first = self.model.is_none();
+            if first {
+                self.level = Level::default();
+            }
             self.model
                 .get_or_insert_with(DenoiseState::new)
                 .process_frame(&mut filtered, &input);
@@ -27,19 +38,7 @@ impl Voice {
             self.model = None;
             &input
         };
-        let mut bytes = [0u8; 960];
-        let mut peak = 0;
-        let gain = 10f32.powf(db.clamp(-12, 18) as f32 / 20.);
-        for (pair, x) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(signal) {
-            let mut s = x * gain;
-            if db > 0 && s.abs() > 27000. {
-                s = s.signum() * (27000. + 5767. * ((s.abs() - 27000.) / 5767.).tanh());
-            }
-            let v = s.round() as i16;
-            peak = peak.max(v.unsigned_abs() as u32);
-            pair.copy_from_slice(&v.to_le_bytes());
-        }
-        (bytes, peak)
+        self.level.render(*signal, db, target, style)
     }
 }
 
@@ -50,9 +49,11 @@ mod tests {
     fn bypass_gain_and_denoise() {
         let mut voice = Voice::default();
         let data = [0x2au8; 960];
-        assert_eq!(voice.render(&data, false, 0).0, data);
-        assert!(voice.render(&data, false, 6).1 > 0x2a2a);
-        assert_eq!(voice.render(&data, true, 0).1, 0);
+        assert_eq!(voice.render(&data, false, 0, None, 0).0, data);
+        // Enabling positive gain primes one block of limiter lookahead.
+        assert_eq!(voice.render(&data, false, 6, None, 0).1, 0);
+        assert!(voice.render(&data, false, 6, None, 0).1 > 0x2a2a);
+        assert_eq!(voice.render(&data, true, 0, None, 0).1, 0);
         let mut seed = 77u32;
         let mut before = 0u64;
         let mut after = 0u64;
@@ -63,7 +64,7 @@ mod tests {
                 let sample = (seed as i16) / 32;
                 pair.copy_from_slice(&sample.to_le_bytes());
             }
-            let filtered = voice.render(&frame, true, 0).0;
+            let filtered = voice.render(&frame, true, 0, None, 0).0;
             if i > 40 {
                 for (bytes, total) in [(&frame, &mut before), (&filtered, &mut after)] {
                     for p in bytes.as_chunks::<2>().0 {

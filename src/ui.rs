@@ -1,0 +1,1021 @@
+use crate::{
+    hotkey::AltGr,
+    link::{Link, Shared, View},
+};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+const W: i32 = 766;
+const H: i32 = 526;
+const BG: u32 = 0x111314;
+const CARD: u32 = 0x191c1e;
+const TEXT: u32 = 0xf5f6f7;
+const DIM: u32 = 0xa3a9ae;
+const MINT: u32 = 0xc0fa68;
+const RED: u32 = 0xff858b;
+const EDGE: u32 = 0x303437;
+const AMBER: u32 = 0xffd18c;
+const TRANSPARENT_KEY: u32 = 0x010101;
+const TARGETS: [(i32, i32, i32, i32); 11] = [
+    (52, 379, 280, 52),
+    (391, 381, 344, 68),
+    (391, 242, 344, 67),
+    (390, 185, 34, 40),
+    (703, 185, 34, 40),
+    (391, 311, 344, 67),
+    (517, 15, 114, 35),
+    (655, 10, 46, 43),
+    (706, 10, 46, 43),
+    (423, 188, 279, 34),
+    (142, 131, 100, 100),
+];
+const NONE: usize = 99;
+
+struct App {
+    shared: Shared,
+    overlay: HWND,
+    dpi: i32,
+    hover: Cell<usize>,
+    pressed: Cell<usize>,
+    focus: Cell<usize>,
+    hot: RefCell<AltGr>,
+    history: Cell<[u32; 48]>,
+    last: RefCell<View>,
+}
+thread_local! {static APP:OnceCell<App>=const{OnceCell::new()};}
+fn rgb(c: u32) -> u32 {
+    c.swap_bytes() >> 8
+}
+fn scale(n: i32, dpi: i32) -> i32 {
+    (n * dpi + 48) / 96
+}
+
+struct Canvas {
+    dc: HDC,
+    dpi: i32,
+}
+impl Canvas {
+    fn px(&self, n: i32) -> i32 {
+        scale(n, self.dpi)
+    }
+    fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
+        RECT {
+            left: self.px(x),
+            top: self.px(y),
+            right: self.px(x + w),
+            bottom: self.px(y + h),
+        }
+    }
+    unsafe fn box_(&self, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
+        let area = self.rect(x, y, w, h);
+        let brush = CreateSolidBrush(rgb(color));
+        if r == 0 {
+            FillRect(self.dc, &area, brush);
+        } else {
+            let old = SelectObject(self.dc, brush);
+            let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            RoundRect(
+                self.dc,
+                area.left,
+                area.top,
+                area.right + 1,
+                area.bottom + 1,
+                self.px(r * 2),
+                self.px(r * 2),
+            );
+            SelectObject(self.dc, pen);
+            SelectObject(self.dc, old);
+        }
+        DeleteObject(brush);
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn label(
+        &self,
+        s: &str,
+        x: i32,
+        y: i32,
+        width: i32,
+        h: i32,
+        sz: i32,
+        bold: bool,
+        c: u32,
+        center: bool,
+    ) {
+        let mut area = self.rect(x, y, width, h);
+        let font = CreateFontW(
+            -self.px(sz),
+            0,
+            0,
+            0,
+            if bold { 600 } else { 400 },
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            w!("Segoe UI"),
+        );
+        let old = SelectObject(self.dc, font);
+        SetTextColor(self.dc, rgb(c));
+        SetBkMode(self.dc, TRANSPARENT as i32);
+        let chars: Vec<_> = s.encode_utf16().collect();
+        DrawTextW(
+            self.dc,
+            chars.as_ptr(),
+            chars.len() as i32,
+            &mut area,
+            DT_VCENTER
+                | DT_SINGLELINE
+                | DT_NOPREFIX
+                | DT_END_ELLIPSIS
+                | if center { DT_CENTER } else { 0 },
+        );
+        SelectObject(self.dc, old);
+        DeleteObject(font);
+    }
+    unsafe fn line(&self, points: &[(i32, i32)], width: i32, c: u32) {
+        let pen = CreatePen(PS_SOLID, self.px(width), rgb(c));
+        let old = SelectObject(self.dc, pen);
+        let mut p = [POINT::default(); 128];
+        for (pt, (x, y)) in p.iter_mut().zip(points) {
+            pt.x = self.px(*x);
+            pt.y = self.px(*y);
+        }
+        Polyline(self.dc, p.as_ptr(), points.len() as i32);
+        SelectObject(self.dc, old);
+        DeleteObject(pen);
+    }
+    unsafe fn wave(&self, x: i32, mid: i32, color: u32) {
+        for (i, h) in [10, 21, 30, 17, 8].into_iter().enumerate() {
+            self.box_(x + i as i32 * 6, mid - h / 2, 4, h, 2, color);
+        }
+    }
+    unsafe fn switch(&self, mid: i32, on: bool, hover: bool) {
+        self.box_(
+            689,
+            mid - 12,
+            44,
+            24,
+            12,
+            if on {
+                if hover {
+                    0xe0ffad
+                } else {
+                    MINT
+                }
+            } else if hover {
+                0x57616a
+            } else {
+                0x41494f
+            },
+        );
+        self.box_(
+            if on { 710 } else { 692 },
+            mid - 9,
+            18,
+            18,
+            9,
+            if on { BG } else { TEXT },
+        );
+    }
+    unsafe fn overlay(&self, v: &View) {
+        let c = color(v);
+        self.box_(0, 0, 144, 42, 0, TRANSPARENT_KEY);
+        self.box_(1, 1, 142, 40, 20, c);
+        self.box_(2, 2, 140, 38, 19, BG);
+        self.mic(24, 22, c, v.muted);
+        self.label(
+            &format!("Mic  ·  {}", v.status()),
+            40,
+            0,
+            98,
+            42,
+            14,
+            true,
+            c,
+            false,
+        );
+    }
+    unsafe fn mic(&self, x: i32, y: i32, c: u32, off: bool) {
+        self.box_(x - 4, y - 10, 8, 13, 4, c);
+        self.line(
+            &[
+                (x - 7, y - 2),
+                (x - 7, y + 1),
+                (x - 6, y + 4),
+                (x - 3, y + 6),
+                (x + 3, y + 6),
+                (x + 6, y + 4),
+                (x + 7, y + 1),
+                (x + 7, y - 2),
+            ],
+            2,
+            c,
+        );
+        self.line(&[(x, y + 6), (x, y + 10)], 2, c);
+        self.line(&[(x - 4, y + 10), (x + 4, y + 10)], 2, c);
+        if off {
+            self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 4, BG);
+            self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 2, c);
+        }
+    }
+    unsafe fn hero(&self, a: &App, v: &View) {
+        let hover = a.hover.get();
+        let muted = v.muted;
+        let tint = if muted { RED } else { MINT };
+        let base = if muted { 0x221b1d } else { 0x191e1b };
+        self.box_(
+            24,
+            75,
+            336,
+            382,
+            22,
+            if muted { 0x483035 } else { 0x333b30 },
+        );
+        self.box_(25, 76, 334, 380, 21, base);
+        let mix = |a: u32, b: u32, t: i32| -> u32 {
+            let part = |shift: u32| {
+                ((((a >> shift) & 255) * (100 - t) as u32 + ((b >> shift) & 255) * t as u32) / 100)
+                    << shift
+            };
+            part(16) | part(8) | part(0)
+        };
+        let cx = 192;
+        let cy = 185;
+        for i in (0..32).rev() {
+            let r = 47 + 2 * i;
+            self.box_(
+                cx - r,
+                cy - r,
+                2 * r,
+                2 * r,
+                r,
+                mix(base, tint, 16 * (32 - i) * (32 - i) / 1024),
+            );
+        }
+        // A ribbon around the mic. During capture its height follows the recent signal peaks.
+        let mut path = [(0, 0); 112];
+        for i in 0i32..24 {
+            let p = i as f32 / 23.;
+            for (j, pt) in path.iter_mut().enumerate() {
+                let x = j as f32 / 111.;
+                let strength = if v.live && !muted {
+                    0.25 + 1.35 * (a.history.get()[j * 48 / 112] as f32 / 32768.).powf(0.35)
+                } else {
+                    1.
+                };
+                let y = (x * 12.7 - 0.8 + p * 2.7).sin() * (18. + 12. * (x * 8. + p).sin())
+                    + (p - 0.5) * 39. * (x * 7. + 0.7).cos();
+                *pt = (26 + j as i32 * 3, cy + (y * strength) as i32);
+            }
+            self.line(&path, 1, mix(base, tint, 12 + (i - 11).abs() * 3));
+        }
+        for r in [61, 53, 46] {
+            let opacity = if r == 46 {
+                100
+            } else if r == 53 {
+                28
+            } else {
+                12
+            };
+            self.box_(cx - r, cy - r, 2 * r, 2 * r, r, mix(base, tint, opacity));
+            if r > 46 {
+                self.box_(cx - r + 1, cy - r + 1, 2 * r - 2, 2 * r - 2, r - 1, base);
+            }
+        }
+        if hover == 10 {
+            self.box_(146, 139, 92, 92, 46, mix(tint, TEXT, 30));
+        }
+        let face = if hover == 10 {
+            mix(tint, TEXT, 30)
+        } else {
+            tint
+        };
+        self.box_(182, 162, 20, 31, 10, BG);
+        self.box_(186, 166, 12, 23, 6, face);
+        self.line(
+            &[
+                (174, 178),
+                (174, 184),
+                (175, 189),
+                (178, 194),
+                (184, 198),
+                (189, 199),
+                (195, 199),
+                (200, 198),
+                (206, 194),
+                (209, 189),
+                (210, 184),
+                (210, 178),
+            ],
+            4,
+            BG,
+        );
+        self.box_(190, 198, 4, 10, 1, BG);
+        self.box_(182, 206, 20, 4, 2, BG);
+        if muted {
+            self.line(&[(171, 161), (215, 205)], 9, face);
+            self.line(&[(171, 161), (215, 205)], 4, BG);
+        }
+        let title = if !v.code.is_empty() {
+            &v.code
+        } else if v.live {
+            if v.muted {
+                "Mic muted"
+            } else if v.phone_muted {
+                "Resuming…"
+            } else if !v.cable {
+                "Mic test"
+            } else {
+                "Mic live"
+            }
+        } else if v.busy {
+            "Connecting…"
+        } else {
+            "Mic offline"
+        };
+        self.label(title, 36, 255, 312, 43, 30, true, TEXT, true);
+        let mut rect = self.rect(53, 305, 278, 60);
+        let font = CreateFontW(
+            -self.px(16),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            4,
+            0,
+            w!("Segoe UI"),
+        );
+        let old = SelectObject(self.dc, font);
+        SetTextColor(self.dc, rgb(0xb7bdb9));
+        let text: Vec<_> = v.info.encode_utf16().collect();
+        DrawTextW(
+            self.dc,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut rect,
+            DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        SelectObject(self.dc, old);
+        DeleteObject(font);
+        let btn = if v.live {
+            "Disconnect"
+        } else if v.busy {
+            "Cancel"
+        } else {
+            "Connect USB"
+        };
+        let fg = if v.busy { TEXT } else { BG };
+        self.box_(
+            52,
+            379,
+            280,
+            52,
+            14,
+            if v.busy {
+                if hover == 0 {
+                    0x44484a
+                } else {
+                    0x323837
+                }
+            } else if hover == 0 {
+                0xd6ff96
+            } else {
+                MINT
+            },
+        );
+        if !v.busy {
+            self.box_(127, 395, 10, 10, 1, fg);
+            self.box_(129, 397, 6, 7, 0, MINT);
+            self.box_(124, 402, 16, 8, 2, fg);
+            self.box_(130, 409, 4, 6, 1, fg);
+        }
+        self.label(
+            btn,
+            if v.busy { 52 } else { 65 },
+            379,
+            280,
+            52,
+            17,
+            true,
+            fg,
+            true,
+        );
+    }
+    unsafe fn panel(&self, a: &App, v: &View) {
+        let hover = a.hover.get();
+        self.box_(0, 0, W, H, 0, BG);
+        self.wave(27, 34, MINT);
+        self.label("QuietWire", 65, 12, 230, 41, 23, true, TEXT, false);
+        self.label(
+            "Setup guide",
+            517,
+            12,
+            96,
+            41,
+            14,
+            true,
+            if hover == 6 { MINT } else { DIM },
+            true,
+        );
+        self.line(
+            &[(616, 37), (625, 28), (618, 28), (625, 28), (625, 35)],
+            2,
+            DIM,
+        );
+        self.box_(645, 22, 1, 21, 0, EDGE);
+        if hover == 7 || hover == 8 {
+            self.box_(
+                TARGETS[hover].0 + 4,
+                14,
+                39,
+                35,
+                9,
+                if hover == 7 { EDGE } else { 0xa63343 },
+            );
+        }
+        self.line(&[(672, 32), (686, 32)], 2, DIM);
+        self.line(&[(724, 26), (736, 38)], 2, TEXT);
+        self.line(&[(736, 26), (724, 38)], 2, TEXT);
+        self.hero(a, v);
+        self.label("Input level", 393, 76, 160, 29, 16, true, TEXT, false);
+        let db = if !v.live || v.peak == 0 || v.muted {
+            "−∞ dB".into()
+        } else {
+            format!("{:.0} dB", 20. * (v.peak as f32 / 32768.).log10())
+        };
+        self.label(&db, 663, 76, 74, 29, 14, true, DIM, true);
+        let lit = if v.live && !v.muted {
+            (43. * (v.peak as f32 / 32768.).powf(0.35)).ceil() as i32
+        } else {
+            0
+        };
+        for i in 0..43 {
+            self.box_(
+                394 + i * 8,
+                116,
+                5,
+                21,
+                2,
+                if i >= lit {
+                    EDGE
+                } else if i > 39 {
+                    AMBER
+                } else {
+                    MINT
+                },
+            );
+        }
+        self.label("Mic gain", 393, 151, 145, 30, 16, true, TEXT, false);
+        let gain = v.settings.gain;
+        let level = if gain == 0 {
+            "0 dB".into()
+        } else {
+            format!("{gain:+} dB")
+        };
+        self.label(&level, 663, 151, 74, 30, 14, true, MINT, true);
+        for (id, s) in [(3, "−"), (4, "+")] {
+            let (x, y, w, h) = TARGETS[id];
+            self.label(
+                s,
+                x,
+                y - 2,
+                w,
+                h,
+                22,
+                true,
+                if hover == id { MINT } else { TEXT },
+                true,
+            );
+        }
+        self.box_(432, 202, 261, 6, 3, EDGE);
+        let extent = (gain + 12) * 261 / 30;
+        if extent > 0 {
+            self.box_(432, 202, extent, 6, 3, MINT);
+        }
+        self.box_(
+            423 + extent,
+            196,
+            18,
+            18,
+            9,
+            if hover == 9 { MINT } else { TEXT },
+        );
+        for y in [239, 310, 380] {
+            self.box_(393, y, 340, 1, 0, 0x292c2e);
+        }
+        for (id, y, title, sub) in [
+            (
+                2,
+                275,
+                "Noise suppression",
+                match v.settings.noise {
+                    2 => "DeepFilterNet3",
+                    1 => "RNNoise",
+                    _ => "Unprocessed",
+                },
+            ),
+            (5, 345, "Mic overlay", "Keep status above other apps"),
+            (
+                1,
+                416,
+                if v.muted { "Unmute mic" } else { "Mute mic" },
+                if v.busy && !a.hot.borrow().active {
+                    "Shortcut unavailable"
+                } else {
+                    "Tap right Alt when connected"
+                },
+            ),
+        ] {
+            let col = if hover == id {
+                MINT
+            } else if id == 1 && v.muted {
+                RED
+            } else {
+                TEXT
+            };
+            if id == 2 {
+                for (j, h) in [8, 17, 10, 22, 7].into_iter().enumerate() {
+                    self.box_(395 + j as i32 * 5, y - h / 2, 2, h, 1, DIM);
+                }
+                self.line(&[(392, y + 10), (420, y - 10)], 4, BG);
+                self.line(&[(392, y + 10), (420, y - 10)], 2, DIM);
+            } else if id == 5 {
+                self.box_(394, y - 9, 22, 17, 4, DIM);
+                self.box_(396, y - 7, 18, 13, 3, BG);
+                self.box_(403, y - 2, 16, 12, 3, BG);
+                self.box_(405, y, 13, 10, 2, DIM);
+            } else {
+                self.mic(406, y, if v.muted { RED } else { DIM }, v.muted);
+            }
+            self.label(title, 435, y - 25, 244, 26, 16, true, col, false);
+            self.label(sub, 435, y + 1, 245, 23, 14, false, DIM, false);
+            if id == 2 {
+                self.box_(
+                    639,
+                    y - 16,
+                    95,
+                    32,
+                    9,
+                    if hover == id { 0x41494f } else { EDGE },
+                );
+                self.label(
+                    match v.settings.noise {
+                        2 => "Strong",
+                        1 => "Light",
+                        _ => "Off",
+                    },
+                    641,
+                    y - 16,
+                    70,
+                    32,
+                    14,
+                    true,
+                    if v.settings.noise == 0 { TEXT } else { MINT },
+                    true,
+                );
+                self.line(&[(715, y - 4), (719, y), (715, y + 4)], 2, DIM);
+            } else if id == 5 {
+                self.switch(y, v.settings.overlay, hover == id);
+            } else {
+                self.box_(
+                    675,
+                    y - 15,
+                    58,
+                    30,
+                    8,
+                    if hover == 1 { 0x484e52 } else { EDGE },
+                );
+                self.box_(676, y - 14, 56, 28, 7, CARD);
+                self.label("AltGr", 675, y - 15, 58, 30, 14, true, TEXT, true);
+            }
+        }
+        self.box_(24, 475, W - 48, 1, 0, 0x292c2e);
+        self.box_(28, 497, 8, 8, 4, if v.cable { MINT } else { AMBER });
+        self.label(
+            if v.cable {
+                "Windows input     /     CABLE Output"
+            } else {
+                "No VB-CABLE     /     Meter only"
+            },
+            47,
+            481,
+            415,
+            39,
+            14,
+            false,
+            DIM,
+            false,
+        );
+        self.label(
+            "USB     /     48 kHz     /     Mono",
+            545,
+            481,
+            196,
+            39,
+            14,
+            false,
+            DIM,
+            true,
+        );
+        if let Some(&(x, y, w, h)) = TARGETS.get(a.focus.get()) {
+            DrawFocusRect(self.dc, &self.rect(x + 3, y + 3, w - 6, h - 6));
+        }
+    }
+}
+fn color(v: &View) -> u32 {
+    if v.live && v.muted {
+        RED
+    } else if v.live && !v.phone_muted && v.cable {
+        MINT
+    } else if v.busy {
+        AMBER
+    } else {
+        DIM
+    }
+}
+impl App {
+    fn hit(&self, l: LPARAM) -> usize {
+        let px = (l as i16 as i32) * 96 / self.dpi;
+        let py = ((l >> 16) as i16 as i32) * 96 / self.dpi;
+        TARGETS
+            .iter()
+            .position(|&(x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
+            .unwrap_or(NONE)
+    }
+    unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 7 {
+            ShowWindow(window, SW_MINIMIZE);
+            return;
+        }
+        if id == 8 {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+            return;
+        }
+        let id = if id == 10 { 1 } else { id };
+        if id == 0 {
+            Link::toggle(&self.shared);
+        } else if id == 6 {
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.to_owned()))
+            {
+                let path = dir.join("Setup.txt");
+                if path.exists() {
+                    let _ = std::process::Command::new(r"C:\Windows\System32\notepad.exe")
+                        .arg(path)
+                        .spawn();
+                } else {
+                    MessageBoxW(
+                        window,
+                        w!("See Setup.txt in the QuietWire release."),
+                        w!("QuietWire"),
+                        MB_OK,
+                    );
+                }
+            }
+        } else {
+            let mut link = self.shared.lock().unwrap();
+            let v = &mut link.view;
+            match id {
+                1 => {
+                    v.muted = !v.muted;
+                    v.peak = 0;
+                }
+                2 => {
+                    if v.settings.noise == 1 && !crate::strong::installed() {
+                        v.settings.noise = 0;
+                        v.settings.save();
+                        drop(link);
+                        self.update(window);
+                        MessageBoxW(window,w!("For Strong mode, run Get-Strong.ps1 from the Windows ZIP, then choose Strong. Noise suppression is now off. Click the row again for Light."),w!("Optional DeepFilterNet3 plugin"),MB_OK);
+                        return;
+                    }
+                    v.settings.noise = (v.settings.noise + 1) % 3;
+                }
+                3 => v.settings.gain = (v.settings.gain - 3).max(-12),
+                4 => v.settings.gain = (v.settings.gain + 3).min(18),
+                5 => v.settings.overlay = !v.settings.overlay,
+                _ => return,
+            }
+            if id != 1 {
+                v.settings.save();
+            }
+        }
+        self.update(window);
+    }
+    unsafe fn slider(&self, h: HWND, l: LPARAM, save: bool) {
+        let x = (l as i16 as i32) * 96 / self.dpi;
+        let mut link = self.shared.lock().unwrap();
+        link.view.settings.gain = ((x - 432).clamp(0, 261) * 30 + 130) / 261 - 12;
+        if save {
+            link.view.settings.save();
+        }
+        drop(link);
+        self.update(h);
+    }
+    unsafe fn update(&self, window: HWND) {
+        let v = self.shared.lock().unwrap().view.clone();
+        let mut last = self.last.borrow_mut();
+        if *last == v {
+            return;
+        }
+        self.hot.borrow_mut().register(window, v.busy);
+        let mut history = self.history.get();
+        if v.live && !v.muted {
+            history.rotate_left(1);
+            history[47] = v.peak;
+        } else {
+            history.fill(0);
+        }
+        self.history.set(history);
+        let show = v.settings.overlay;
+        let changed = show != last.settings.overlay;
+        let overlay_changed = changed || v.status() != last.status();
+        *last = v;
+        drop(last);
+        if changed {
+            ShowWindow(self.overlay, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        if show && overlay_changed {
+            InvalidateRect(self.overlay, null(), 0);
+        }
+        InvalidateRect(window, null(), 0);
+    }
+    unsafe fn paint(&self, hwnd: HWND) {
+        let mut ps = PAINTSTRUCT::default();
+        let screen = BeginPaint(hwnd, &mut ps);
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r);
+        let mem = CreateCompatibleDC(screen);
+        let k = if hwnd == self.overlay { 1 } else { 2 };
+        let bmp = CreateCompatibleBitmap(screen, r.right * k, r.bottom * k);
+        let prev = SelectObject(mem, bmp);
+        let canvas = Canvas {
+            dc: mem,
+            dpi: self.dpi * k,
+        };
+        let view = self.last.borrow();
+        if hwnd == self.overlay {
+            canvas.overlay(&view)
+        } else {
+            canvas.panel(self, &view)
+        }
+        SetStretchBltMode(screen, HALFTONE);
+        SetBrushOrgEx(screen, 0, 0, null_mut());
+        StretchBlt(
+            screen,
+            0,
+            0,
+            r.right,
+            r.bottom,
+            mem,
+            0,
+            0,
+            r.right * k,
+            r.bottom * k,
+            SRCCOPY,
+        );
+        SelectObject(mem, prev);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+    }
+}
+
+unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let handled = APP.with(|cell| {
+        let Some(a) = cell.get() else { return false };
+        if msg == WM_PAINT {
+            a.paint(h);
+            return true;
+        }
+        if h == a.overlay {
+            return false;
+        }
+        match msg {
+            WM_TIMER => a.update(h),
+            WM_INPUT => {
+                let toggle = a.hot.borrow_mut().input(l as _);
+                if toggle {
+                    a.act(1, h);
+                }
+                return false;
+            }
+            WM_LBUTTONDOWN => {
+                a.focus.set(NONE);
+                let id = a.hit(l);
+                if id == NONE && (l >> 16) * 96 / (a.dpi as isize) < 70 {
+                    SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                    return true;
+                }
+                a.pressed.set(id);
+                if id == 9 {
+                    a.slider(h, l, false);
+                }
+                SetCapture(h);
+            }
+            WM_LBUTTONUP => {
+                ReleaseCapture();
+                let id = a.hit(l);
+                let was = a.pressed.replace(NONE);
+                if was == 9 {
+                    a.slider(h, l, true);
+                } else if was == id && id != NONE {
+                    a.act(id, h);
+                }
+            }
+            WM_MOUSEMOVE => {
+                if a.pressed.get() == 9 && w & 1 != 0 {
+                    a.slider(h, l, false);
+                }
+                let id = a.hit(l);
+                if a.hover.replace(id) != id {
+                    InvalidateRect(h, null(), 0);
+                }
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if id == NONE { IDC_ARROW } else { IDC_HAND },
+                ));
+                let mut e = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut e);
+            }
+            0x02A3 => {
+                a.hover.set(NONE);
+                InvalidateRect(h, null(), 0);
+            }
+            WM_KEYDOWN if l & (1 << 30) == 0 => match w as u16 {
+                VK_TAB => {
+                    let step = if GetKeyState(VK_SHIFT.into()) < 0 {
+                        8
+                    } else {
+                        1
+                    };
+                    let old = a.focus.get();
+                    a.focus.set(if old == NONE {
+                        if step == 1 {
+                            0
+                        } else {
+                            8
+                        }
+                    } else {
+                        (old + step) % 9
+                    });
+                    InvalidateRect(h, null(), 0);
+                }
+                VK_RETURN | VK_SPACE => a.act(
+                    if a.focus.get() == NONE {
+                        0
+                    } else {
+                        a.focus.get()
+                    },
+                    h,
+                ),
+                VK_ESCAPE => {
+                    if a.last.borrow().busy {
+                        a.act(0, h);
+                    }
+                }
+                _ => return false,
+            },
+            WM_DESTROY => {
+                a.hot.borrow_mut().register(h, false);
+                a.shared.lock().unwrap().disconnect();
+                DestroyWindow(a.overlay);
+                PostQuitMessage(0);
+            }
+            _ => return false,
+        }
+        true
+    });
+    if handled {
+        0
+    } else {
+        DefWindowProcW(h, msg, w, l)
+    }
+}
+
+pub unsafe fn run() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    let dpi = GetDpiForSystem() as i32;
+    let px = |n| scale(n, dpi);
+    let instance = GetModuleHandleW(null());
+    let class = w!("QuietWireNative");
+    let title = w!("QuietWire");
+    let previous = FindWindowW(class, title);
+    if !previous.is_null() {
+        ShowWindow(previous, SW_RESTORE);
+        SetForegroundWindow(previous);
+        return;
+    }
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(events),
+        hInstance: instance,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hIcon: LoadIconW(instance, 1 as _),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    RegisterClassW(&wc);
+    let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+    let mut bounds = RECT {
+        left: 0,
+        top: 0,
+        right: px(W),
+        bottom: px(H),
+    };
+    AdjustWindowRectExForDpi(&mut bounds, style, 0, 0, dpi as u32);
+    let mut desk = RECT::default();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut desk).cast(), 0);
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let h = CreateWindowExW(
+        0,
+        class,
+        title,
+        style,
+        (desk.right + desk.left - width) / 2,
+        ((desk.bottom + desk.top - height) / 2).max(0),
+        width,
+        height,
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    if h.is_null() {
+        return;
+    }
+    SetWindowRgn(
+        h,
+        CreateRoundRectRgn(0, 0, width + 1, height + 1, px(28), px(28)),
+        1,
+    );
+    let dark = 1i32;
+    DwmSetWindowAttribute(h, 20, (&raw const dark).cast(), 4);
+    let overlay = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        class,
+        w!("QuietWire Status"),
+        WS_POPUP,
+        desk.right - px(165),
+        desk.top + px(54),
+        px(144),
+        px(42),
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    SetLayeredWindowAttributes(overlay, TRANSPARENT_KEY, 245, LWA_ALPHA | LWA_COLORKEY);
+    let shared = Link::create();
+    let v = shared.lock().unwrap().view.clone();
+    let show = v.settings.overlay;
+    APP.with(|app| {
+        let _ = app.set(App {
+            shared,
+            overlay,
+            dpi,
+            hover: Cell::new(NONE),
+            pressed: Cell::new(NONE),
+            focus: Cell::new(NONE),
+            hot: RefCell::default(),
+            history: Cell::new([0; 48]),
+            last: RefCell::new(v),
+        });
+    });
+    SetTimer(h, 1, 40, None);
+    ShowWindow(h, SW_SHOW);
+    if show {
+        ShowWindow(overlay, SW_SHOWNOACTIVATE);
+    }
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}

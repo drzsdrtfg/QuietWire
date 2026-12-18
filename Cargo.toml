@@ -1,0 +1,29 @@
+[package]
+name = "quietwire"
+version = "1.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Private USB microphone for Android and Windows"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+
+[dependencies]
+nnnoiseless = {version = "=0.5.1", default-features = false}
+ring = "=0.17.14"
+windows = { version = "=0.62.2", features = [
+    "Win32_Media_Audio", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Devices_FunctionDiscovery"
+] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Media",
+    "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading", "Win32_UI_Input",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse"
+] }

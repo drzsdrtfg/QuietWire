@@ -1,0 +1,178 @@
+package app.quietwire.usb;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import static app.quietwire.usb.MicService.*;
+
+public final class MainActivity extends Activity {
+    private static final int BG=0xff111314, CARD=0xff191e1b, MINT=0xffc0fa68, INK=0xfff5f6f7,
+            SUB=0xffb7bdb9, RED=0xffff858b;
+    private LinearLayout body;
+    private TextView status,title,help,note;
+    private Button primary,stop;
+    private Meter meter;
+    private int shown=-1;
+    private String displayed="";
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Runnable tick=new Runnable() {
+        public void run(){ refresh();timer.postDelayed(this,80); }
+    };
+
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private GradientDrawable shape(int color,int radius){
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(color); bg.setCornerRadius(dp(radius));return bg;
+    }
+    private void add(LinearLayout parent,View child,int margin,int height) {
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,height>0 ? dp(height) : -2);
+        lp.topMargin=dp(margin);parent.addView(child,lp);
+    }
+    private TextView text(LinearLayout parent,String value,int size,int color,int margin,boolean bold) {
+        TextView v=new TextView(this);
+        v.setText(value);v.setTextColor(color);v.setTextSize(size);
+        v.setLineSpacing(dp(2),1);
+        if(bold)v.setTypeface(Typeface.DEFAULT_BOLD);
+        add(parent,v,margin,0);return v;
+    }
+    private Button button(String value,int color,int fg,int gap){
+        Button b=new Button(this);
+        b.setAllCaps(false); b.setText(value);b.setTextSize(17);b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(shape(color,16));b.setTextColor(fg);b.setFilterTouchesWhenObscured(true);
+        add(body,b,gap,58);return b;
+    }
+    private final class Meter extends View {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        float level;
+        final Path ribbon=new Path();
+        Meter(){super(MainActivity.this);}
+        protected void onDraw(Canvas c) {
+            int tint=state==MUTED?RED:MINT;
+            float unit=getResources().getDisplayMetrics().density;
+            level=state==LIVE?Math.max(level*.72f,(float)Math.sqrt(peak/32768f)):0;
+            float w=getWidth()/unit;
+            c.save();
+            c.scale(unit,unit);
+            c.translate(0,104);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1);
+            paint.setColor(tint);
+            for(int i=0;i<24;i++){
+                float p=i/23f;
+                paint.setAlpha(25+Math.abs(i-11)*7);
+                ribbon.reset();
+                for(int j=0;j<=110;j++){
+                    float x=j/110f;
+                    float y=(float)(Math.sin(x*12.7-0.8+p*2.7)*(18+12*Math.sin(x*8+p))+
+                        (p-.5)*39*Math.cos(x*7+.7));
+                    y*=state==LIVE?.35f+level*1.35f:1;
+                    if(j==0)ribbon.moveTo(0,y);else ribbon.lineTo(x*w,y);
+                }
+                c.drawPath(ribbon,paint);
+            }
+            c.translate(w*.5f,0);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(CARD);c.drawCircle(0,0,66,paint);
+            paint.setColor(tint);paint.setAlpha(22);c.drawCircle(0,0,66,paint);
+            paint.setAlpha(58);c.drawCircle(0,0,58,paint);
+            paint.setAlpha(255);c.drawCircle(0,0,50,paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeWidth(4);
+            paint.setColor(BG);
+            c.drawRoundRect(-9,-22,9,7,9,9,paint);
+            c.drawArc(-17,-18,17,16,0,180,false,paint);
+            c.drawLine(-17,-1,-17,-5,paint);c.drawLine(17,-1,17,-5,paint);
+            c.drawLine(0,16,0,23,paint);c.drawLine(-8,23,8,23,paint);
+            if(state==MUTED){
+                paint.setColor(tint);paint.setStrokeWidth(10);c.drawLine(-21,-22,21,20,paint);
+                paint.setColor(BG);paint.setStrokeWidth(4);c.drawLine(-21,-22,21,20,paint);
+            }
+            c.restore();
+        }
+    }
+
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        ScrollView root=new ScrollView(this);
+        root.setBackgroundColor(BG);
+        root.setOnApplyWindowInsetsListener((v,insets)->{
+            v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
+                  insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24),dp(30),dp(24),dp(32));root.addView(body);
+        TextView brand=text(body,"QuietWire",23,INK,0,true);
+        android.graphics.drawable.Drawable logo=getDrawable(R.drawable.wave).mutate();
+        logo.setTint(MINT);logo.setBounds(0,0,dp(32),dp(32));
+        brand.setCompoundDrawables(logo,null,null,null);brand.setCompoundDrawablePadding(dp(10));
+        LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable surface=shape(CARD,24);surface.setStroke(dp(1),0xff343b30);
+        card.setBackground(surface);card.setPadding(dp(1),dp(1),dp(1),dp(25));add(body,card,30,0);
+        meter=new Meter();add(card,meter,0,184);
+        title=text(card,"",28,INK,2,true);
+        title.setGravity(Gravity.CENTER);
+        status=text(card,"",17,INK,6,true);status.setGravity(Gravity.CENTER);
+        help=text(body,"",16,SUB,22,false);
+        help.setGravity(Gravity.CENTER);help.setPadding(dp(6),0,dp(6),0);
+        primary=button("Prepare USB",MINT,BG,24);
+        stop=button("Stop",CARD,RED,12);
+        note=text(body,"",14,SUB,20,false);note.setGravity(Gravity.CENTER);
+        primary.setOnClickListener(v->{
+            if (shown==VERIFY && current!=null) current.approve(displayed);
+            else if(shown==IDLE && current==null) prepare();
+        });
+        stop.setOnClickListener(v->{if(current!=null) current.stopMic();});
+        setContentView(root);
+    }
+
+    private void prepare() {
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED ||
+           (Build.VERSION.SDK_INT>=33 && !getPreferences(MODE_PRIVATE).getBoolean("asked",false))) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked",true).apply();
+            requestPermissions(Build.VERSION.SDK_INT>=33 ?
+                    new String[]{Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS} :
+                    new String[]{Manifest.permission.RECORD_AUDIO},1);
+            return;
+        }
+        try {startForegroundService(new Intent(this,MicService.class));}
+        catch(RuntimeException e) {detail="Could not start. Check microphone permissions.";shown=-1;}
+    }
+    public void onRequestPermissionsResult(int request,String[] names,int[] results){
+        super.onRequestPermissionsResult(request,names,results);
+        if(request==1 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+            prepare();
+        else {detail="Enable microphone permission in Android settings to continue.";shown=-1;}
+    }
+    private void refresh() {
+        int now=state;
+        if(now==LIVE || shown!=now) meter.invalidate();
+        if(now==shown && (now!=VERIFY || displayed.equals(code)) &&
+           (now!=IDLE || note.getText().toString().equals(detail.isEmpty()?"Audio stays in memory. No account or internet required.":detail))) return;
+        shown=now;
+        displayed=code;
+        status.setTextColor(now==MUTED?RED:MINT);
+        status.setTextSize(now==VERIFY?34:16);
+        status.setText(now==LIVE?"USB    /    48 kHz    /    Mono":now==MUTED?"Microphone off":now==VERIFY?displayed:"USB    /    Microphone off");
+        title.setText(now==IDLE?"Ready to connect":now==READY?"Waiting for PC":now==VERIFY?"Check both codes":now==MUTED?"Mic muted":"Mic live");
+        help.setText(now==IDLE?"Connect a USB data cable and enable USB debugging. Only authorize a PC you trust.":
+            now==READY?"Click Connect USB in QuietWire on your PC. Your mic stays off until you confirm the match.":
+            now==VERIFY?"Start only if this code matches the one on your PC. If they differ, tap Stop.":
+            now==MUTED?"Capture is off. Tap AltGr on your PC to resume.":
+            "Tap AltGr on your PC to mute. You can lock this screen while streaming.");
+        primary.setVisibility(now==IDLE || now==VERIFY ? View.VISIBLE:View.GONE);
+        primary.setText(now==VERIFY?"Codes match · Start mic":"Prepare USB");
+        stop.setVisibility(now==IDLE?View.GONE:View.VISIBLE);
+        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?"Audio stays in memory. No account or internet required.":
+            "Unplug the cable or tap Stop to end this session.");
+    }
+    protected void onResume(){super.onResume();tick.run();}
+    protected void onPause(){timer.removeCallbacks(tick);super.onPause();}
+}

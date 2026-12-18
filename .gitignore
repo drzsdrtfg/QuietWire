@@ -1,0 +1,13 @@
+/.build/
+/target/
+/dist/
+/adb/
+*.dll
+*.exe
+*.apk
+*.p12
+*.jks
+*.keystore
+*.idsig
+*.pem
+*.key

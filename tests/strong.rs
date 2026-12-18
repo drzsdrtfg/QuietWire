@@ -1,3 +1,6 @@
+#[path = "../src/strong.rs"]
+#[allow(dead_code)]
+mod strong;
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -48,4 +51,39 @@ fn strong_mode() {
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     assert!(result < direct / 2, "remaining {result} of {direct}");
+}
+#[test]
+#[ignore = "runs both real speech workers on synthetic audio"]
+fn live_switch_preserves_filtered_path_and_clears_on_mute() {
+    let mut models = strong::Models::default();
+    let mut seed = 987234u32;
+    assert!(models.prepare(1).unwrap());
+    models.process([0; 960]).unwrap();
+    for mode in [3, 2, 3] {
+        let start = Instant::now();
+        let previous = models.active().unwrap();
+        let mut frames = 0;
+        let mut stable = 0;
+        while stable < 25 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(models.prepare(mode).unwrap(), "stream paused on switch");
+            let active = models.active().unwrap();
+            assert!(active == previous || active == mode);
+            let mut input = [0; 960];
+            for v in input.as_chunks_mut::<2>().0 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                v.copy_from_slice(&((seed as i16) / 40).to_le_bytes());
+            }
+            models.process(input).unwrap();
+            frames += 1;
+            if active == mode {
+                stable += 1;
+            }
+            std::thread::sleep(Duration::from_millis(frames * 10).saturating_sub(start.elapsed()));
+        }
+        println!("Model {previous} to {mode} delivered all {frames} frames");
+    }
+    models.clear_audio();
+    assert_eq!(models.active(), None);
+    assert!(models.process([0; 960]).is_err());
 }

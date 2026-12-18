@@ -1,3 +1,4 @@
+param([switch]$SignUpdate)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 & .\Get-Tools.ps1
@@ -11,4 +12,4 @@ try {
     cargo test --locked --release
     if ($LASTEXITCODE -ne 0) {throw 'Tests failed'}
 } finally { $env:RUSTFLAGS=$previous }
-& .\package.ps1
+& .\package.ps1 -SignUpdate:$SignUpdate

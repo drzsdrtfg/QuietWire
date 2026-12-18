@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod codec;
+mod download;
 mod dsp;
 mod framing;
 mod hotkey;
@@ -10,6 +11,7 @@ mod protocol;
 mod strong;
 mod studio;
 mod ui;
+mod updates;
 mod usb;
 fn main() {
     if std::env::args_os()

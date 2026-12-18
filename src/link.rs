@@ -100,6 +100,8 @@ pub struct View {
     pub volume: u8,
     pub recovered: u32,
     pub glitches: u32,
+    pub restarts: u32,
+    pub last_end: &'static str,
     pub queued: u32,
     pub seconds: u64,
     pub dropped: u32,
@@ -128,6 +130,8 @@ impl View {
             volume: 25,
             recovered: 0,
             glitches: 0,
+            restarts: 0,
+            last_end: "",
             queued: 0,
             seconds: 0,
             dropped: 0,
@@ -153,7 +157,7 @@ impl View {
             "Verify"
         } else if self.busy {
             if self.midi {
-                "Pairing"
+                "Ready"
             } else {
                 "Offline"
             }
@@ -198,9 +202,20 @@ impl Link {
         thread::spawn(move || {
             let result = run(&shared);
             let mut link = shared.lock().unwrap();
-            let again = !link.stop
-                && (link.view.live || !link.view.code.is_empty())
-                && matches!(result, Err(LOST | crate::usb::LOST));
+            let again = !link.stop && matches!(result, Err(LOST | crate::usb::LOST));
+            if link.view.live || !link.view.code.is_empty() {
+                link.view.last_end = if link.stop {
+                    "Disconnected on this PC."
+                } else {
+                    result.err().unwrap_or("Phone stopped.")
+                };
+            }
+            if again && !link.view.live && link.view.code.is_empty() {
+                drop(link);
+                thread::sleep(Duration::from_millis(650));
+                link = shared.lock().unwrap();
+            }
+            let again = again && !link.stop;
             link.view.midi = false;
             link.view.monitor = None;
             link.view.monitor_failed = false;
@@ -228,7 +243,7 @@ impl Link {
     }
 }
 const AUDIO: &str = "Cannot open VB-CABLE. Check Windows sound settings.";
-const LOST: &str = "USB disconnected. Check MIDI and tap Pair with PC.";
+const LOST: &str = "No phone audio or heartbeat for 1.8 s.";
 fn connect_cable(shared: &Shared) -> Option<Cable> {
     let result = Cable::open();
     let mut link = shared.lock().unwrap();
@@ -291,6 +306,7 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
         link.view.code = session.code.clone();
         link.view.dropped = 0;
         link.view.glitches = 0;
+        link.view.restarts = 0;
         link.view.recovered = 0;
         link.view.protected = false;
         link.view.lossless = false;
@@ -315,8 +331,9 @@ fn stream(
     let mut applied = None;
     let mut recovered = 0u32;
     let mut output_errors = 0u32;
-    let mut worker: Option<crate::strong::Worker> = None;
-    let mut previous_model = None;
+    let mut models = crate::strong::Models::default();
+    let mut last_recovery = None;
+    let mut recovering = false;
     let mut last = None;
     let mut sent = Instant::now();
     let mut received = Instant::now();
@@ -324,7 +341,7 @@ fn stream(
     let mut paused = false;
     let mut gaps = 0;
     let mut checked_audio = Instant::now();
-    loop {
+    'stream: loop {
         let (muted, enhance, listen, buffer) = {
             let link = shared.lock().unwrap();
             if link.stop {
@@ -368,9 +385,15 @@ fn stream(
                 }
             }
         }
-        if last != Some(muted) || sent.elapsed() >= Duration::from_millis(350) {
-            session.command(bridge, u8::from(!muted))?;
-            if muted && last != Some(true) {
+        if muted {
+            models.clear_audio();
+        }
+        let ready = models.prepare(enhance)?;
+        let pause = muted || !ready || recovering;
+        recovering = false;
+        if last != Some(pause) || sent.elapsed() >= Duration::from_millis(200) {
+            session.command(bridge, u8::from(!pause))?;
+            if pause && last != Some(true) {
                 continuous = false;
                 if let Some((_, out)) = monitor.as_mut() {
                     if out.mute().is_err() {
@@ -381,19 +404,9 @@ fn stream(
                     output.mute().map_err(|_| AUDIO)?;
                 }
                 voice = Voice::default();
-                worker = None;
             }
-            last = Some(muted);
+            last = Some(pause);
             sent = Instant::now();
-        }
-        if previous_model != Some(enhance) {
-            voice = Voice::default();
-            previous_model = Some(enhance);
-        }
-        if enhance < 2 {
-            worker = None;
-        } else if worker.as_ref().is_none_or(|w| w.studio != (enhance == 3)) {
-            worker = Some(crate::strong::Worker::spawn(enhance == 3)?);
         }
         if received.elapsed() >= Duration::from_millis(1800) {
             return Err(LOST);
@@ -439,6 +452,12 @@ fn stream(
                 "Capture stopped on your phone."
             } else if view.muted {
                 "Muted on PC. Pausing phone capture…"
+            } else if models.active() != Some(enhance) {
+                if enhance == 2 {
+                    "Loading DeepFilterNet3…"
+                } else {
+                    "Loading DPDFNet2 HR…"
+                }
             } else if view.phone_muted {
                 "Resuming microphone…"
             } else if view.cable_busy {
@@ -452,7 +471,7 @@ fn stream(
             } else {
                 "Select CABLE Output in your voice app."
             };
-            let skip = view.muted || view.phone_muted || muted;
+            let skip = view.muted || view.phone_muted || pause;
             if skip {
                 view.peak = 0;
                 view.queued = 0;
@@ -471,7 +490,7 @@ fn stream(
                     out.mute().map_err(|_| AUDIO)?;
                 }
                 voice = Voice::default();
-                worker = None;
+                models.clear_audio();
             }
             paused = true;
             continue;
@@ -484,28 +503,35 @@ fn stream(
         continuous = true;
         for block in blocks.into_iter().flatten() {
             let pcm = crate::codec::decode(block)?;
-            if settings.noise != enhance {
+            // Complete this 10 ms block on the previous filtered path if the
+            // selection changed while awaiting MIDI. Never forward a raw block
+            // when the user has just enabled a filter.
+            if settings.noise != enhance && enhance == 0 {
                 continue;
             }
-            let cleaned = if settings.noise >= 2 {
-                let Some(processor) = worker.as_mut() else {
-                    continue;
-                };
-                let Some(filtered) = processor.process(&pcm)? else {
-                    shared.lock().unwrap().view.info = if processor.studio {
-                        "Loading DPDFNet2 HR…"
-                    } else {
-                        "Loading DeepFilterNet3…"
-                    };
-                    continue;
-                };
-                filtered
-            } else {
-                pcm
+            let cleaned = match models.process(pcm) {
+                Ok(filtered) => filtered,
+                Err(reason) => {
+                    // A blocked or crashed filter must never pass raw audio.
+                    // Keep the authenticated USB session alive while replacing it.
+                    let now = Instant::now();
+                    if !allow_restart(last_recovery, now) {
+                        return Err(reason);
+                    }
+                    last_recovery = Some(now);
+                    models = crate::strong::Models::default();
+                    voice = Voice::default();
+                    continuous = false;
+                    recovering = true;
+                    let mut link = shared.lock().unwrap();
+                    link.view.restarts = link.view.restarts.saturating_add(1);
+                    link.view.info = "Restarting the voice model…";
+                    continue 'stream;
+                }
             };
             let (audio, peak) = voice.render(
                 &cleaned,
-                settings.noise == 1,
+                models.active() == Some(1),
                 settings.gain,
                 settings.auto.then_some(settings.target),
                 settings.tone,
@@ -565,4 +591,14 @@ fn stream(
             }
         }
     }
+}
+fn allow_restart(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(30))
+}
+#[test]
+fn filter_recovery_is_rate_limited() {
+    let now = Instant::now();
+    assert!(allow_restart(None, now));
+    assert!(!allow_restart(Some(now), now + Duration::from_secs(29)));
+    assert!(allow_restart(Some(now), now + Duration::from_secs(30)));
 }

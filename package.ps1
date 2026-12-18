@@ -1,3 +1,4 @@
+param([switch]$SignUpdate)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 # One Windows application and one combined set of license notices.
@@ -33,5 +34,9 @@ foreach ($asset in @(
     if (!$data.Length -or !$app.Contains($data)) {throw "QuietWire.exe is missing $asset"}
 }
 $items='dist\QuietWire.exe','dist\QuietWire.apk','dist\ThirdParty.txt'
+if ($SignUpdate) {
+    & .\Sign-Update.ps1
+    $items+='dist\QuietWire.qwu'
+}
 Get-FileHash -LiteralPath $items -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt -Encoding ASCII
 Get-Content dist\SHA256SUMS.txt

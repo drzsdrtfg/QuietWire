@@ -18,7 +18,8 @@ public final class MainActivity extends Activity {
     private TextView status,title,help,note;
     private Button primary,stop,lock;
     private Switch startMuted,raw;
-    private Button quality;
+    private Button quality,check;
+    private Updates updates;
     private int mode;
     private long pairUntil;
     private boolean rawSupported;
@@ -163,6 +164,10 @@ public final class MainActivity extends Activity {
         rawSupported="true".equalsIgnoreCase(getSystemService(android.media.AudioManager.class)
                 .getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
         raw=setting("Use unprocessed phone mic","raw");
+        check=button("Check GitHub for updates",CARD,MINT,12);
+        check.setTextSize(15);
+        updates=new Updates(this,check,primary);
+        check.setOnClickListener(v->{pairUntil=0;updates.check();});
         primary.setOnClickListener(v->{
             if (shown==VERIFY && current!=null) current.approve(displayed);
             else if(shown==IDLE && current==null) {
@@ -195,6 +200,7 @@ public final class MainActivity extends Activity {
 
     private void prepare() {
         pairUntil=0;
+        if(updates.busy())return;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED ||
            (Build.VERSION.SDK_INT>=33 && !getPreferences(MODE_PRIVATE).getBoolean("asked",false))) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("asked",true).apply();
@@ -243,6 +249,7 @@ public final class MainActivity extends Activity {
             now==MUTED?(phoneLock?"Only this phone can release its mute.":"Tap AltGr on your PC to resume."):
             "Tap AltGr on your PC or mute here. You can lock this screen.");
         startMuted.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
+        check.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
         quality.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
         quality.setText("Audio mode     /     "+(mode==0?"Voice":mode==1?"Protected":"Lossless")+"    ▾");
         raw.setVisibility(now==IDLE && rawSupported?View.VISIBLE:View.GONE);
@@ -252,9 +259,10 @@ public final class MainActivity extends Activity {
         lock.setVisibility(active?View.VISIBLE:View.GONE);
         lock.setText(phoneLock?"Release phone mute":"Mute on phone");
         stop.setVisibility(now==IDLE?View.GONE:View.VISIBLE);
-        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?(mode==1?"Protected needs QuietWire 1.2 on Windows.":"QuietWire 1.2   ·   Microphone off until you confirm"):
+        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?(mode==1?"Protected needs QuietWire 1.2 on Windows.":"QuietWire 1.4   ·   Microphone off until you confirm"):
             (active && rawActive?"Unprocessed phone mic   ·   ":"")+"Tap Stop to end this session.");
     }
-    protected void onResume(){super.onResume();shown=-1;tick.run();}
-    protected void onPause(){timer.removeCallbacks(tick);super.onPause();}
+    protected void onResume(){super.onResume();updates.resume();shown=-1;tick.run();}
+    protected void onDestroy(){updates.close();super.onDestroy();}
+    protected void onPause(){updates.pause();timer.removeCallbacks(tick);super.onPause();}
 }

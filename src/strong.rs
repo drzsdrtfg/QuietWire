@@ -15,17 +15,24 @@ use std::{
 };
 use windows_sys::Win32::System::LibraryLoader::*;
 
-const HASH: &str = "F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04";
+pub const HASH: &str = "F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04";
 const FAIL: &str = "Voice model failed. Choose Light or Off and reconnect.";
+pub fn local_path() -> io::Result<std::path::PathBuf> {
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?);
+    if !dir.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(dir
+        .join("Programs")
+        .join("QuietWire")
+        .join("DeepFilter.dll"))
+}
 fn path() -> io::Result<std::path::PathBuf> {
     let beside = std::env::current_exe()?.with_file_name("DeepFilter.dll");
     if !beside.exists() {
-        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            let local = std::path::PathBuf::from(base)
-                .join("Programs")
-                .join("QuietWire")
-                .join("DeepFilter.dll");
-            if local.is_absolute() && local.is_file() {
+        if let Ok(local) = local_path() {
+            if local.is_file() {
                 return Ok(local);
             }
         }
@@ -35,7 +42,68 @@ fn path() -> io::Result<std::path::PathBuf> {
 pub fn installed() -> bool {
     path().is_ok_and(|p| p.is_file())
 }
-pub struct Worker {
+// Load a new filter beside the old one. Keep the existing filtered path
+// audible until the replacement has actually processed eight blocks.
+#[derive(Default)]
+pub struct Models {
+    active: Option<u8>,
+    current: Option<Worker>,
+    next: Option<Worker>,
+    primed: u8,
+    used: bool,
+}
+impl Models {
+    pub fn clear_audio(&mut self) {
+        if self.used {
+            *self = Self::default();
+        }
+    }
+    pub fn active(&self) -> Option<u8> {
+        self.active
+    }
+    pub fn prepare(&mut self, mode: u8) -> Result<bool, &'static str> {
+        if mode < 2 || self.active == Some(mode) {
+            if mode < 2 {
+                self.current = None;
+            }
+            self.active = Some(mode);
+            self.next = None;
+            self.primed = 0;
+            return Ok(true);
+        }
+        // Never allow an unfiltered fallback during a cold start.
+        if self.active == Some(0) {
+            self.active = None;
+        }
+        if self.next.as_ref().is_none_or(|w| w.studio != (mode == 3)) {
+            self.next = Some(Worker::spawn(mode == 3)?);
+            self.primed = 0;
+        }
+        let ready = self.next.as_mut().unwrap().ready()?;
+        if ready && (self.active.is_none() || !self.used || self.primed >= 8) {
+            self.current = self.next.take();
+            self.active = Some(mode);
+            self.primed = 0;
+        }
+        Ok(self.active.is_some())
+    }
+    pub fn process(&mut self, pcm: [u8; 960]) -> Result<[u8; 960], &'static str> {
+        self.used = true;
+        if let Some(next) = self.next.as_mut() {
+            if next.ready()? {
+                next.process(&pcm)?;
+                self.primed = self.primed.saturating_add(1);
+            }
+        }
+        match self.current.as_mut() {
+            Some(worker) => worker.process(&pcm),
+            None if matches!(self.active, Some(0 | 1)) => Ok(pcm),
+            _ => Err(FAIL),
+        }
+    }
+}
+
+struct Worker {
     pub studio: bool,
     child: Child,
     tx: ChildStdin,
@@ -46,6 +114,10 @@ pub struct Worker {
 impl Worker {
     pub fn spawn(studio: bool) -> Result<Self, &'static str> {
         let exe = std::env::current_exe().map_err(|_| FAIL)?;
+        #[cfg(test)]
+        let exe = option_env!("CARGO_BIN_EXE_quietwire")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(exe);
         let mut child = Command::new(&exe)
             .arg(if studio {
                 "--studio-worker"
@@ -88,23 +160,31 @@ impl Worker {
             started: Instant::now(),
         })
     }
-    pub fn process(&mut self, pcm: &[u8]) -> Result<Option<[u8; 960]>, &'static str> {
+    fn ready(&mut self) -> Result<bool, &'static str> {
         if !self.ready {
             match self.rx.try_recv() {
                 Ok(_) => self.ready = true,
                 Err(TryRecvError::Empty) if self.started.elapsed() < Duration::from_secs(8) => {
-                    return Ok(None)
+                    return Ok(false)
                 }
-                _ => return Err(FAIL),
+                _ => {
+                    return Err(if self.studio {
+                        "DPDFNet2 failed to start. Check the runtime cache."
+                    } else {
+                        "DeepFilterNet3 failed. Check DeepFilter.dll and the Visual C++ x64 runtime."
+                    })
+                }
             }
         }
-        if pcm.len() != 960 {
+        Ok(true)
+    }
+    fn process(&mut self, pcm: &[u8; 960]) -> Result<[u8; 960], &'static str> {
+        if !self.ready {
             return Err(FAIL);
         }
         self.tx.write_all(pcm).map_err(|_| FAIL)?;
         self.rx
             .recv_timeout(Duration::from_millis(180))
-            .map(Some)
             .map_err(|_| FAIL)
     }
 }

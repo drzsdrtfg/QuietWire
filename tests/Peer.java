@@ -53,6 +53,6 @@ public final class Peer implements Framing.Channel {
             codec.protect(samples,prot);
             s.send(prot,new byte[268],peer);
         }
-        try{s.readLive(peer);throw new AssertionError("stop ignored");}catch(IOException expected){}
+        try{s.readLive(peer);throw new AssertionError("stop ignored");}catch(Session.Stopped expected){}
     }
 }

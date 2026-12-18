@@ -22,6 +22,26 @@ public final class MicService extends Service {
     private volatile String exit="USB disconnected. Your microphone is off.";
     private NotificationManager manager;
     private Thread worker;
+    private PowerManager.WakeLock cpu;
+    private synchronized void keepSessionAwake() {
+        if(done || !approved)return;
+        cpu=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"QuietWire:USB");
+        cpu.setReferenceCounted(false);
+        cpu.acquire();
+    }
+    private synchronized void releaseCpu(){
+        if(cpu!=null && cpu.isHeld())cpu.release();
+        cpu=null;
+    }
+    private void lostControls(Exception cause) {
+        if(!done){
+            if(cause instanceof Session.ControlTimeout)exit="PC heartbeat timed out. Check USB MIDI and pair again.";
+            else if(cause instanceof Session.Stopped)exit="The PC ended this session.";
+            else if(cause instanceof java.security.GeneralSecurityException)exit="Invalid PC authentication. Session stopped.";
+            else exit="USB control channel closed. Check the cable and MIDI mode.";
+        }
+        disconnect();
+    }
 
     public IBinder onBind(Intent intent) { return null; }
 
@@ -91,6 +111,7 @@ public final class MicService extends Service {
     private void disconnect() {
         done=true;
         connection.cancel();
+        releaseCpu();
         stopRecording();
     }
 
@@ -128,7 +149,7 @@ public final class MicService extends Service {
                         live=session.readLive(link);
                         remotePaused=!live;
                     }
-                }catch(Exception e){disconnect();}
+                }catch(Exception e){lostControls(e);}
             },"QuietWire controls");
             control.start();
             long end=SystemClock.elapsedRealtime()+90000;
@@ -139,11 +160,13 @@ public final class MicService extends Service {
                 Thread.sleep(100);
             }
             if(!done && approved){
+                keepSessionAwake();
                 connectedAt=SystemClock.elapsedRealtime();
                 stream(session,link);
             }
         } catch(Exception e){
             if(!done && state==READY)exit="Could not pair. Select MIDI in USB settings and open QuietWire on Windows.";
+            else if(!done)exit="USB audio transfer stopped. Recheck MIDI and pair again.";
         } finally{
             disconnect();
             if(current==this)stopSelf();
@@ -184,6 +207,7 @@ public final class MicService extends Service {
         short[] samples=new short[480];
         byte[] audio=new byte[lossless?961:protect?248:244], encrypted=new byte[audio.length+20];
         byte[] paused=new byte[1], sealedPause=new byte[21];
+        long lastRestart=-30000;
         try{
             while(!done){
                 if(locked || !live){
@@ -210,7 +234,20 @@ public final class MicService extends Service {
                     int n=recorder.read(samples,offset,samples.length-offset,AudioRecord.READ_BLOCKING);
                     if(n<=0){
                         if(done || locked || !live)break;
-                        exit="Microphone unavailable. Try again.";return;
+                        long now=SystemClock.elapsedRealtime();
+                        if(n==AudioRecord.ERROR_DEAD_OBJECT && now-lastRestart>=30000){
+                            lastRestart=now;
+                            recorder.release();recorder=null;
+                            Arrays.fill(samples,(short)0);
+                            Arrays.fill(audio,(byte)0);
+                            codec.reset();
+                            peak=0;
+                            paused[0]=0;
+                            session.send(paused,sealedPause,link);
+                            Thread.sleep(80);
+                            break;
+                        }
+                        exit="Phone microphone stopped. Check audio input and other recording apps.";return;
                     }
                     offset+=n;
                 }

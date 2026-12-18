@@ -1,6 +1,7 @@
 use crate::{
     hotkey::AltGr,
     link::{Link, Shared, View},
+    updates::{Job, Outcome, Request},
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -25,15 +26,14 @@ const MINT: u32 = 0xc0fa68;
 const RED: u32 = 0xff858b;
 const EDGE: u32 = 0x303437;
 const AMBER: u32 = 0xffd18c;
-const TRANSPARENT_KEY: u32 = 0x010101;
-const TARGETS: [(i32, i32, i32, i32); 20] = [
+const TARGETS: [(i32, i32, i32, i32); 21] = [
     (52, 379, 280, 52),
     (391, 400, 344, 57),
     (391, 231, 344, 56),
     (390, 185, 34, 40),
     (703, 185, 34, 40),
     (391, 344, 344, 56),
-    (517, 15, 114, 35),
+    (561, 15, 76, 35),
     (655, 10, 46, 43),
     (706, 10, 46, 43),
     (423, 188, 279, 34),
@@ -44,9 +44,10 @@ const TARGETS: [(i32, i32, i32, i32); 20] = [
     (507, 506, 112, 38),
     (619, 506, 112, 38),
     (79, 328, 226, 32),
-    (270, 13, 220, 40),
+    (268, 13, 197, 40),
     (391, 287, 344, 57),
     (512, 148, 140, 38),
+    (466, 13, 94, 40),
 ];
 const NONE: usize = 99;
 
@@ -60,6 +61,8 @@ struct App {
     hot: RefCell<AltGr>,
     history: Cell<[u32; 48]>,
     last: RefCell<View>,
+    job: RefCell<Option<Job>>,
+    progress: Cell<usize>,
 }
 thread_local! {static APP:OnceCell<App>=const{OnceCell::new()};}
 fn rgb(c: u32) -> u32 {
@@ -201,20 +204,42 @@ impl Canvas {
         );
     }
     unsafe fn overlay(&self, v: &View) {
-        let c = color(v);
-        self.box_(0, 0, 144, 42, 0, TRANSPARENT_KEY);
-        self.box_(1, 1, 142, 40, 20, c);
-        self.box_(2, 2, 140, 38, 19, BG);
-        self.mic(24, 22, c, v.muted || v.locked);
-        self.label(
-            &format!("Mic  ·  {}", v.status()),
-            40,
+        let c = if !v.live && v.code.is_empty() {
+            DIM
+        } else {
+            color(v)
+        };
+        let status = match v.status() {
+            "Test only" => "Test",
+            "Resuming" => "Wait",
+            s => s,
+        };
+        self.box_(0, 0, 88, 30, 0, BG);
+        self.box_(
             0,
-            98,
-            42,
-            14,
+            0,
+            88,
+            30,
+            15,
+            if c == RED {
+                0x60363a
+            } else if c == MINT {
+                0x3e502a
+            } else {
+                EDGE
+            },
+        );
+        self.box_(1, 1, 86, 28, 14, BG);
+        self.mic(18, 15, c, v.muted || v.locked || !v.live || v.phone_muted);
+        self.label(
+            status,
+            33,
+            0,
+            54,
+            30,
+            13,
             true,
-            c,
+            if v.live { c } else { DIM },
             false,
         );
     }
@@ -311,7 +336,16 @@ impl Canvas {
             if ready { MINT } else { TEXT },
             true,
         );
-        let (one, two) = if ready {
+        let (one, two) = if !v.last_end.is_empty() && v.last_end != "Disconnected on this PC." {
+            (
+                if ready {
+                    "Tap Pair with PC to reconnect."
+                } else {
+                    "Reconnect USB and select MIDI."
+                },
+                "Click “Why did it stop?” for details",
+            )
+        } else if ready {
             (
                 "On the phone, tap Pair with PC.",
                 "Check the code on both screens.",
@@ -322,7 +356,7 @@ impl Canvas {
                 "Select MIDI, then return to the app.",
             )
         } else {
-            (v.info, "Open Setup guide for help.")
+            (v.info, "Open Setup for help.")
         };
         self.label(one, 30, 404, 324, 20, 14, false, DIM, true);
         self.label(two, 30, 424, 324, 20, 14, false, DIM, true);
@@ -548,40 +582,66 @@ impl Canvas {
                 v.glitches
             )
         } else {
-            "Audio diagnostics".to_string()
+            if v.last_end.is_empty() || v.last_end == "Disconnected on this PC." {
+                "Audio diagnostics".to_string()
+            } else {
+                "Why did it stop?".to_string()
+            }
         };
         self.label(
             &diagnostics,
-            270,
+            268,
             12,
-            220,
+            197,
             41,
             14,
             false,
             if hover == 17 {
                 MINT
-            } else if v.glitches > 0 || v.dropped > v.recovered {
+            } else if v.glitches > 0
+                || v.dropped > v.recovered
+                || (!v.live && !v.last_end.is_empty() && v.last_end != "Disconnected on this PC.")
+            {
                 AMBER
             } else {
                 DIM
             },
             true,
         );
+        let progress = if a.job.borrow().is_some() {
+            if a.progress.get() == 0 {
+                "Working…".to_string()
+            } else {
+                format!("{}%", a.progress.get())
+            }
+        } else {
+            "Updates".to_string()
+        };
         self.label(
-            "Setup guide",
-            517,
+            &progress,
+            466,
             12,
-            96,
+            94,
+            41,
+            14,
+            true,
+            if hover == 20 || a.job.borrow().is_some() {
+                MINT
+            } else {
+                DIM
+            },
+            true,
+        );
+        self.label(
+            "Setup",
+            561,
+            12,
+            76,
             41,
             14,
             true,
             if hover == 6 { MINT } else { DIM },
             true,
-        );
-        self.line(
-            &[(616, 37), (625, 28), (618, 28), (625, 28), (625, 35)],
-            2,
-            DIM,
         );
         self.box_(645, 22, 1, 21, 0, EDGE);
         if hover == 7 || hover == 8 {
@@ -1008,7 +1068,7 @@ unsafe fn save_apk(h: HWND) {
         return;
     }
     let mut name = [0u16; 1024];
-    for (dst, ch) in name.iter_mut().zip("QuietWire-1.2.apk".encode_utf16()) {
+    for (dst, ch) in name.iter_mut().zip("QuietWire-1.4.apk".encode_utf16()) {
         *dst = ch;
     }
     let mut dialog = OPENFILENAMEW {
@@ -1101,7 +1161,7 @@ impl App {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         for (i, name) in items.iter().enumerate() {
             let item = match (model, i) {
-                (true, 2) if !crate::strong::installed() => "Strong    ·    Plugin required",
+                (true, 2) if !crate::strong::installed() => "Strong    ·    Get DeepFilterNet3…",
                 _ => name,
             };
             menu_item(menu, i + 1, item, current == i as u8);
@@ -1126,7 +1186,9 @@ impl App {
         }
         let value = (id - 1) as u8;
         if model && value == 2 && !crate::strong::installed() {
-            MessageBoxW(window,w!("Strong needs the optional DeepFilterNet3 plugin. See Get-Strong.ps1 in the QuietWire GitHub repository. Studio and Light are built in."),w!("Optional model"),MB_OK);
+            if self.job.borrow().is_none() && self.notice(window,"Download the optional DeepFilterNet3 plugin from its GitHub release (51 MB)? QuietWire verifies its pinned SHA-256 before saving it in your local QuietWire folder.",true){
+                self.start_job(window,Request::Plugin);
+            }
             return;
         }
         let mut link = self.shared.lock().unwrap();
@@ -1197,7 +1259,7 @@ impl App {
 
     unsafe fn details(&self, window: HWND) {
         let v = self.last.borrow().clone();
-        let stats=format!("USB packets missed     {}\nAudio blocks recovered     {}\nCable playback resets     {}\nAudio queued on cable     {} ms\n\nUSB gaps? Choose Protected on the phone before pairing.\n\nPlayback resets? Try Stable. Fast reduces delay on a steady connection. Auto starts at 80 ms and increases after an interruption.\n\nIf these counters stay at zero, compare Listen to myself with your chat app. Check its voice activation and noise settings.",v.dropped,v.recovered,v.glitches,v.queued);
+        let stats=format!("Last session end     {}\nModel restarts     {}\nUSB packets missed     {}\nAudio blocks recovered     {}\nCable playback resets     {}\nAudio queued on cable     {} ms\n\nUSB gaps? Choose Protected on the phone before pairing.\n\nPlayback resets? Try Stable. Fast reduces delay on a steady connection. Auto starts at 80 ms and increases after an interruption.\n\nIf these counters stay at zero, compare Listen to myself with your chat app. Check its voice activation and noise settings.",if v.last_end.is_empty(){"None"}else{v.last_end},v.restarts,v.dropped,v.recovered,v.glitches,v.queued);
         let wide: Vec<_> = stats.encode_utf16().chain([0]).collect();
         MessageBoxW(
             window,
@@ -1207,6 +1269,70 @@ impl App {
         );
     }
 
+    unsafe fn notice(&self, window: HWND, message: &str, question: bool) -> bool {
+        let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+        let style = if question {
+            MB_YESNO | MB_DEFBUTTON2
+        } else {
+            MB_OK
+        };
+        MessageBoxW(window, text.as_ptr(), w!("QuietWire updates"), style) == IDYES
+    }
+    unsafe fn start_job(&self, window: HWND, request: Request) {
+        if self.job.borrow().is_some() {
+            return;
+        }
+        self.job.replace(Some(Job::start(request)));
+        InvalidateRect(window, null(), 0);
+    }
+    unsafe fn poll_job(&self, window: HWND) {
+        let Some(result) = ({
+            let job = self.job.borrow();
+            let Some(job) = job.as_ref() else { return };
+            let pct = job.percent();
+            if pct != self.progress.replace(pct) {
+                InvalidateRect(window, null(), 0);
+            }
+            job.poll()
+        }) else {
+            return;
+        };
+        self.job.replace(None);
+        self.progress.set(0);
+        InvalidateRect(window, null(), 0);
+        match result {
+            Err(message)=>{self.notice(window,message,false);}
+            Ok(Outcome::Current)=>{self.notice(window,concat!("QuietWire ",env!("CARGO_PKG_VERSION")," is up to date.\n\nTo check the phone app, open QuietWire on Android and tap Check GitHub for updates."),false);}
+            Ok(Outcome::Available(r))=>{
+                if self.notice(window,&format!("QuietWire {} is available.\n\nDownload and verify the {:.1} MB Windows update from GitHub? You’ll choose when to restart.",r.version,r.size as f64/1e6),true){
+                    self.start_job(window,Request::Download(r));
+                }
+            }
+            Ok(Outcome::Ready(file))=>{
+                if !self.notice(window,"Signature and file verified. Install and restart QuietWire now?\n\nThe current EXE will be saved as a .bak file. You will need to pair again.",true){return}
+                let muted={
+                    let mut link=self.shared.lock().unwrap();
+                    if link.view.live || !link.view.code.is_empty(){
+                        drop(link);
+                        self.notice(window,"Disconnect your phone session before installing. Check for updates again when ready.",false);
+                        return
+                    }
+                    link.disconnect();
+                    link.view.muted
+                };
+                match file.install(muted){
+                    Ok(restarted)=>{
+                        if !restarted{self.notice(window,"Installed. Open QuietWire again to finish restarting.",false);}
+                        PostMessageW(window,WM_CLOSE,0,0);
+                    }
+                    Err(e)=>{self.notice(window,e,false);}
+                }
+            }
+            Ok(Outcome::PluginInstalled)=>{
+                self.notice(window,"DeepFilterNet3 was verified and installed. Choose Voice model → Strong to use it.",false);
+            }
+        }
+    }
     fn hit(&self, l: LPARAM) -> usize {
         let px = (l as i16 as i32) * 96 / self.dpi;
         let py = ((l >> 16) as i16 as i32) * 96 / self.dpi;
@@ -1231,6 +1357,12 @@ impl App {
         v.busy && !v.live && v.code.is_empty()
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 20 {
+            if self.job.borrow().is_none() && self.notice(window,concat!("QuietWire ",env!("CARGO_PKG_VERSION")," for Windows\n\nCheck GitHub for updates now? This only sends a download request. No audio or settings are uploaded.\n\nOn Android, use Check GitHub for updates in the phone app."),true) {
+                self.start_job(window,Request::Check);
+            }
+            return;
+        }
         if id == 2 || id == 18 {
             self.profile(window, id == 2);
             self.update(window);
@@ -1338,7 +1470,7 @@ impl App {
         self.history.set(history);
         let show = v.settings.overlay;
         let changed = show != last.settings.overlay;
-        let overlay_changed = changed || v.status() != last.status();
+        let overlay_changed = changed || v.status() != last.status() || v.muted != last.muted;
         *last = v;
         drop(last);
         if changed {
@@ -1355,7 +1487,7 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let mem = CreateCompatibleDC(screen);
-        let k = if hwnd == self.overlay { 1 } else { 2 };
+        let k = 2;
         let bmp = CreateCompatibleBitmap(screen, r.right * k, r.bottom * k);
         let prev = SelectObject(mem, bmp);
         let canvas = Canvas {
@@ -1410,7 +1542,10 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                     Link::toggle(&a.shared);
                 }
             }
-            WM_TIMER => a.update(h),
+            WM_TIMER => {
+                a.update(h);
+                a.poll_job(h);
+            }
             WM_INPUT => {
                 let toggle = a.hot.borrow_mut().input(l as _);
                 if toggle {
@@ -1469,6 +1604,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                 VK_TAB => {
                     let mut order = vec![
                         17,
+                        20,
                         6,
                         7,
                         8,
@@ -1545,6 +1681,16 @@ pub unsafe fn run() {
     let instance = GetModuleHandleW(null());
     let class = w!("QuietWireUsbMidi");
     let title = w!("QuietWire");
+    let restart = std::env::args_os().nth(1);
+    let muted = restart.as_ref().is_some_and(|s| s == "--updated-muted");
+    if muted || restart.as_ref().is_some_and(|s| s == "--updated") {
+        for _ in 0..100 {
+            if FindWindowW(class, title).is_null() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let previous = FindWindowW(class, title);
     if !previous.is_null() {
         ShowWindow(previous, SW_RESTORE);
@@ -1602,17 +1748,23 @@ pub unsafe fn run() {
         class,
         w!("QuietWire Status"),
         WS_POPUP,
-        desk.right - px(165),
-        desk.top + px(54),
-        px(144),
-        px(42),
+        desk.right - px(106),
+        desk.top + px(46),
+        px(88),
+        px(30),
         null_mut(),
         null_mut(),
         instance,
         null(),
     );
-    SetLayeredWindowAttributes(overlay, TRANSPARENT_KEY, 245, LWA_ALPHA | LWA_COLORKEY);
+    SetWindowRgn(
+        overlay,
+        CreateRoundRectRgn(0, 0, px(88) + 1, px(30) + 1, px(30), px(30)),
+        1,
+    );
+    SetLayeredWindowAttributes(overlay, 0, 238, LWA_ALPHA);
     let shared = Link::create();
+    shared.lock().unwrap().view.muted = muted;
     Link::toggle(&shared);
     let v = shared.lock().unwrap().view.clone();
     let show = v.settings.overlay;
@@ -1627,6 +1779,8 @@ pub unsafe fn run() {
             hot: RefCell::default(),
             history: Cell::new([0; 48]),
             last: RefCell::new(v),
+            job: RefCell::default(),
+            progress: Cell::new(0),
         });
     });
     SetTimer(h, 1, 40, None);

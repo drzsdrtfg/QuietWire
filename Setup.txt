@@ -1,4 +1,4 @@
-QuietWire 1.3.1   /   Android USB microphone for Windows
+QuietWire 1.4.0   /   Android USB microphone for Windows
 ======================================================
 
 Open QuietWire.exe. Windows starts looking for your phone immediately.
@@ -6,8 +6,8 @@ You do not need a ZIP, setup script, ADB or USB debugging.
 
 First use
   Scan the QR code in QuietWire with the phone's camera. Install or
-  update the Android app from the QuietWire GitHub release. Android
-  1.2 still works. For offline setup click Save APK, transfer the
+  update the Android app from the QuietWire GitHub release. Install
+  Android 1.4 for updates. For offline setup click Save APK, transfer the
   file to Android using File transfer, then open it to install.
   The old 1.0 app cannot pair with this version.
   If you enabled USB debugging for 1.0, you can now turn it off.
@@ -17,6 +17,12 @@ First use
   missing, click Get VB-CABLE in the footer to open the publisher's site.
   Install the x64 driver as administrator and restart Windows.
   Keep your usual speakers or headphones as the Windows playback device.
+
+Updates
+  Click Updates on Windows or Check GitHub for updates on Android.
+  Checks only run on request. On Windows, disconnect before installing.
+  On Android, allow QuietWire to request installs if asked and approve
+  the system prompt. You can revoke this permission after installation.
 
 Connect
   1. Plug one phone into your PC with a USB data cable. Unlock it.
@@ -37,8 +43,8 @@ Mute and audio
   Mic overlay shows your status above other apps when minimized.
   Exclusive fullscreen games may cover it.
   Click Voice model to choose a model. Studio and Light are built in.
-  Strong uses the optional DeepFilterNet3 CPU plugin. See the QuietWire
-  GitHub README for installation instructions.
+  Strong uses the optional DeepFilterNet3 CPU plugin. Select Strong,
+  approve the verified download if needed and select Strong again.
   For full 16-bit PCM, pick Audio mode > Lossless on
   Android before pairing. Voice sends compressed 48 kHz audio.
   To hear yourself, open Listen to myself and select the output used by
@@ -65,6 +71,9 @@ If your voice cuts out
   unprocessed phone mic if the phone supports it.
 
 Troubleshooting
+  After a disconnect, click Why did it stop? on Windows. The last
+  stop reason and recovery counters stay in memory until you exit.
+  A broken USB connection requires a fresh pairing confirmation.
   If the app says Waiting for USB MIDI, check your cable and the MIDI
   setting on the phone. File transfer and charging mode cannot carry
   the stream. Close other MIDI apps and unplug other MIDI devices.

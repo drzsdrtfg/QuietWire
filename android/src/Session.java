@@ -76,10 +76,13 @@ final class Session {
         channel.send(Framing.PHONE_KEY,mine.array());
     }
 
+    static final class ControlTimeout extends IOException {}
+    static final class Stopped extends IOException {}
     // An authenticated stop or missing heartbeat ends the entire session.
     boolean readLive(Framing.Channel channel) throws Exception {
         byte[] packet=channel.receive(Framing.CONTROL,1800);
-        if(packet==null || packet.length!=21)throw new IOException();
+        if(packet==null)throw new ControlTimeout();
+        if(packet.length!=21)throw new IOException();
         int n=ByteBuffer.wrap(packet).getInt();
         if(n<commands || n==Integer.MAX_VALUE)throw new IOException();
         byte[] iv=ByteBuffer.allocate(12).putInt(8,n).array();
@@ -87,6 +90,7 @@ final class Session {
         decode.init(Cipher.DECRYPT_MODE,control,new GCMParameterSpec(128,iv));
         byte value=decode.doFinal(packet,4,17)[0];
         commands=n+1;
+        if(value==2)throw new Stopped();
         if(value!=0 && value!=1)throw new IOException();
         return value==1;
     }

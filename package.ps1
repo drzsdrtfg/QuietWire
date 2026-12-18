@@ -15,6 +15,11 @@ $notices=foreach ($pkg in $deps) {
 }
 $notices | Set-Content dist\ThirdParty.txt -Encoding UTF8
 Copy-Item target\release\quietwire.exe dist\QuietWire.exe -Force
+# A single-byte mapping preserves all binary values for an exact substring check.
+$latin=[Text.Encoding]::GetEncoding(28591)
+$app=$latin.GetString([IO.File]::ReadAllBytes((Resolve-Path dist\QuietWire.exe)))
+$apk=$latin.GetString([IO.File]::ReadAllBytes((Resolve-Path dist\QuietWire.apk)))
+if (!$apk.StartsWith('PK') -or !$app.Contains($apk)) {throw 'Build Android first, then rebuild the Windows EXE to embed this APK.'}
 $files='dist\QuietWire.exe','dist\ThirdParty.txt','Setup.txt','Get-Strong.ps1','LICENSE'
 Compress-Archive -LiteralPath $files -DestinationPath dist\QuietWire-Windows-x64.zip -Force
 $items='dist\QuietWire-Windows-x64.zip','dist\QuietWire.apk','dist\QuietWire.exe','dist\ThirdParty.txt'

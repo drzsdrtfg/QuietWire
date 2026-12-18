@@ -4,6 +4,15 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // build.ps1 signs the Android app first. A Rust-only build can still run
+    // with no Android SDK, but it will not offer offline APK export.
+    println!("cargo:rerun-if-changed=dist/QuietWire.apk");
+    let apk = std::path::Path::new("dist/QuietWire.apk");
+    if apk.exists() {
+        fs::copy(apk, out.join("QuietWire.apk")).unwrap();
+    } else {
+        fs::write(out.join("QuietWire.apk"), []).unwrap();
+    }
     let mut ico = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0];
     for n in [
         40u32 + 64 * 64 * 4 + 512,

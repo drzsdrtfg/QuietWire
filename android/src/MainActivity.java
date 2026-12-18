@@ -17,7 +17,11 @@ public final class MainActivity extends Activity {
     private LinearLayout body;
     private TextView status,title,help,note;
     private Button primary,stop,lock;
-    private Switch startMuted,lossless;
+    private Switch startMuted,raw;
+    private Button quality;
+    private int mode;
+    private long pairUntil;
+    private boolean rawSupported;
     private boolean available,lastLock,lastRemote;
     private long checked,lastSecond=-1;
     private String previousDetail="";
@@ -72,7 +76,7 @@ public final class MainActivity extends Activity {
             float w=getWidth()/unit;
             c.save();
             c.scale(unit,unit);
-            c.translate(0,104);
+            c.translate(0,84);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(1);
             paint.setColor(tint);
@@ -121,44 +125,76 @@ public final class MainActivity extends Activity {
             return insets;
         });
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(24),dp(30),dp(24),dp(32));root.addView(body);
+        body.setPadding(dp(24),dp(18),dp(24),dp(22));root.addView(body);
         TextView brand=text(body,"QuietWire",23,INK,0,true);
         android.graphics.drawable.Drawable logo=getDrawable(R.drawable.wave).mutate();
         logo.setTint(MINT);logo.setBounds(0,0,dp(32),dp(32));
         brand.setCompoundDrawables(logo,null,null,null);brand.setCompoundDrawablePadding(dp(10));
         LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable surface=shape(CARD,24);surface.setStroke(dp(1),0xff343b30);
-        card.setBackground(surface);card.setPadding(dp(1),dp(1),dp(1),dp(25));add(body,card,30,0);
-        meter=new Meter();add(card,meter,0,184);
+        card.setBackground(surface);card.setPadding(dp(1),dp(1),dp(1),dp(17));add(body,card,16,0);
+        meter=new Meter();add(card,meter,0,161);
         title=text(card,"",28,INK,2,true);
         title.setGravity(Gravity.CENTER);
         status=text(card,"",17,INK,6,true);status.setGravity(Gravity.CENTER);
-        help=text(body,"",16,SUB,22,false);
+        help=text(body,"",16,SUB,14,false);
         help.setGravity(Gravity.CENTER);help.setPadding(dp(6),0,dp(6),0);
-        startMuted=setting("Start muted","startMuted");
-        lossless=setting("Lossless audio","lossless");
         primary=button("Pair with PC",MINT,BG,18);
         lock=button("Mute on phone",MINT,BG,16);
         lock.setOnClickListener(v->{if(current!=null)current.toggleLock();});
         stop=button("Stop",CARD,RED,12);
-        note=text(body,"",14,SUB,20,false);note.setGravity(Gravity.CENTER);
+        note=text(body,"",14,SUB,12,false);note.setGravity(Gravity.CENTER);
+        mode=getPreferences(MODE_PRIVATE).getInt("mode",getPreferences(MODE_PRIVATE).getBoolean("lossless",false)?2:0);
+        quality=button("",CARD,MINT,12);
+        quality.setTextSize(15);
+        quality.setOnClickListener(v->{
+            String[] options={"Voice  ·  48 kHz, standard USB use",
+                    "Protected  ·  24 kHz, recovers short USB losses",
+                    "Lossless  ·  48 kHz, higher USB use"};
+            new android.app.AlertDialog.Builder(this).setTitle("Audio transfer")
+                .setSingleChoiceItems(options,mode,(dialog,choice)->{
+                    mode=choice;
+                    getPreferences(MODE_PRIVATE).edit().putInt("mode",mode).apply();
+                    shown=-1;
+                    dialog.dismiss();
+                }).setNegativeButton("Cancel",null).show();
+        });
+        startMuted=setting("Start muted","startMuted");
+        rawSupported="true".equalsIgnoreCase(getSystemService(android.media.AudioManager.class)
+                .getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+        raw=setting("Use unprocessed phone mic","raw");
         primary.setOnClickListener(v->{
             if (shown==VERIFY && current!=null) current.approve(displayed);
             else if(shown==IDLE && current==null) {
                 if(UsbLink.find(this)!=null)prepare();
-                else try{startActivity(new Intent("android.settings.USB_SETTINGS"));}
-                catch(RuntimeException e){
-                    new android.app.AlertDialog.Builder(this).setTitle("Choose USB MIDI")
-                        .setMessage("Plug the phone into your PC. Swipe down, tap the USB charging notification, then select MIDI. You can also use Settings → Connected devices → USB.")
-                        .setPositiveButton("OK",null).show();
-                }
+                else chooseMidi();
             }
         });
         stop.setOnClickListener(v->{if(current!=null) current.stopMic();});
         setContentView(root);
     }
 
+    private void chooseMidi(){
+        // Only continue a setup explicitly requested here, when the user returns.
+        pairUntil=SystemClock.elapsedRealtime()+120000;
+        Intent[] paths={
+            new Intent("android.settings.USB_SETTINGS").setPackage("com.android.settings"),
+            new Intent("android.settings.CONNECTED_DEVICE_SETTINGS").setPackage("com.android.settings"),
+            new Intent().setClassName("com.android.settings","com.android.settings.Settings$ConnectedDeviceDashboardActivity")
+        };
+        for(Intent path:paths)try{
+            startActivity(path);
+            Toast.makeText(this,"Choose USB → MIDI, then return to QuietWire",Toast.LENGTH_LONG).show();
+            return;
+        }catch(RuntimeException unavailable){}
+        new android.app.AlertDialog.Builder(this).setTitle("Choose MIDI on your phone")
+                .setMessage("With your phone plugged in, swipe down and tap the USB charging notification. Select MIDI under Use USB for. Return here to pair.")
+                .setPositiveButton("Got it",null)
+                .setNegativeButton("Cancel",(d,i)->pairUntil=0).setOnCancelListener(d->pairUntil=0).show();
+    }
+
     private void prepare() {
+        pairUntil=0;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED ||
            (Build.VERSION.SDK_INT>=33 && !getPreferences(MODE_PRIVATE).getBoolean("asked",false))) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("asked",true).apply();
@@ -167,7 +203,8 @@ public final class MainActivity extends Activity {
                     new String[]{Manifest.permission.RECORD_AUDIO},1);
             return;
         }
-        try {startForegroundService(new Intent(this,MicService.class).putExtra("muted",startMuted.isChecked()).putExtra("lossless",lossless.isChecked()));}
+        try {startForegroundService(new Intent(this,MicService.class).putExtra("muted",startMuted.isChecked()).putExtra("lossless",mode==2)
+                .putExtra("protect",mode==1).putExtra("raw",rawSupported && raw.isChecked()));}
         catch(RuntimeException e) {detail="Could not start. Check microphone permissions.";shown=-1;}
     }
     public void onRequestPermissionsResult(int request,String[] names,int[] results){
@@ -183,6 +220,7 @@ public final class MainActivity extends Activity {
             checked=time;
             boolean found=UsbLink.find(this)!=null;
             if(found!=available){available=found;shown=-1;}
+            if(found && time<pairUntil && hasWindowFocus() && current==null)prepare();
         }
         boolean active=now==LIVE || now==MUTED;
         long second=active?Math.max(0,(time-connectedAt)/1000):0;
@@ -194,26 +232,28 @@ public final class MainActivity extends Activity {
         status.setTextColor(now==MUTED?RED:MINT);
         status.setTextSize(now==VERIFY?34:16);
         String elapsed=String.format(java.util.Locale.ROOT,"%02d:%02d",second/60,second%60);
-        status.setText(active?elapsed+"    /    "+(fullQuality?"Lossless":"Voice")+"    /    48 kHz":
+        status.setText(active?elapsed+"    /    "+(fullQuality?"Lossless 48 kHz":protectedAudio?"Protected 24 kHz":"Voice 48 kHz"):
             now==VERIFY?displayed:now==IDLE && !available?"USB MIDI not detected":"USB MIDI    /    Microphone off");
         title.setText(now==IDLE?(available?"Ready to pair":"Set up USB"):now==READY?"Waiting for PC":
             now==VERIFY?"Check both codes":now==MUTED?(phoneLock?"Muted on phone":"Muted on PC"):"Mic live");
-        help.setText(now==IDLE?(available?"Open QuietWire 1.1 on Windows and tap Pair with PC below.":
-            "Plug in a USB data cable. Tap the USB notification and select MIDI. Leave USB debugging off."):
-            now==READY?"Keep QuietWire 1.1 open on your PC. Your microphone stays off until you confirm.":
+        help.setText(now==IDLE?(available?"USB MIDI connected. Open QuietWire on your PC.":
+            "Plug in the cable. Choose USB → MIDI and return here. USB debugging can stay off."):
+            now==READY?"Keep QuietWire open on your PC. Your microphone stays off until you confirm.":
             now==VERIFY?"Continue only if this code matches your PC. Otherwise tap Stop.":
             now==MUTED?(phoneLock?"Only this phone can release its mute.":"Tap AltGr on your PC to resume."):
             "Tap AltGr on your PC or mute here. You can lock this screen.");
         startMuted.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
-        lossless.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
+        quality.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
+        quality.setText("Audio mode     /     "+(mode==0?"Voice":mode==1?"Protected":"Lossless")+"    ▾");
+        raw.setVisibility(now==IDLE && rawSupported?View.VISIBLE:View.GONE);
         primary.setVisibility(now==IDLE || now==VERIFY ? View.VISIBLE:View.GONE);
         primary.setText(now==VERIFY?(phoneLock?"Codes match · Join muted":"Codes match · Start mic"):
-                available?"Pair with PC":"USB settings");
+                available?"Pair with PC":"Choose MIDI & pair");
         lock.setVisibility(active?View.VISIBLE:View.GONE);
         lock.setText(phoneLock?"Release phone mute":"Mute on phone");
         stop.setVisibility(now==IDLE?View.GONE:View.VISIBLE);
-        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?"QuietWire 1.1   ·   No network or debugging required":
-            "Unplug the cable or tap Stop to end this session.");
+        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?(mode==1?"Protected needs QuietWire 1.2 on Windows.":"QuietWire 1.2   ·   Microphone off until you confirm"):
+            (active && rawActive?"Unprocessed phone mic   ·   ":"")+"Tap Stop to end this session.");
     }
     protected void onResume(){super.onResume();shown=-1;tick.run();}
     protected void onPause(){timer.removeCallbacks(tick);super.onPause();}

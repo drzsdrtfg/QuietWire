@@ -24,7 +24,7 @@ use windows_sys::Win32::{
 
 pub const MISSING: &str = "On Android, open USB preferences and select MIDI.";
 const OCCUPIED: &str = "USB MIDI is busy. Close other MIDI apps and retry.";
-const LOST: &str = "USB MIDI disconnected. Check the cable and try again.";
+pub const LOST: &str = "USB MIDI disconnected. Check the cable and try again.";
 const HS: u32 = size_of::<MIDIHDR>() as u32;
 
 fn interface(id: u32, input: bool) -> Option<String> {

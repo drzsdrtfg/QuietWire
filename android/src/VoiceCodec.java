@@ -10,10 +10,43 @@ final class VoiceCodec {
         10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
     private static final int[] CHANGE={-1,-1,-1,-1,2,4,6,8};
     private int index=32;
+    private final short[] reduced=new short[240];
+    private final byte[] current=new byte[124], prior=new byte[124];
+    private final int[] memory=new int[6];
+
+    // Protected mode sends a backup of the preceding 10 ms in each packet.
+    // Downsample with a symmetric low-pass filter to stay near Voice bandwidth.
+    void protect(short[] input,byte[] frame){
+        if(input.length!=480 || frame.length!=248)throw new IllegalArgumentException();
+        for(int i=0;i<480;i++){
+            int x=input[i];
+            if((i&1)==1){
+                int y=-memory[0]+9*memory[2]+16*memory[3]+9*memory[4]-x;
+                reduced[i/2]=(short)Math.max(-32768,Math.min(32767,y/32));
+            }
+            System.arraycopy(memory,1,memory,0,5);
+            memory[5]=x;
+        }
+        block(reduced,current,5);
+        System.arraycopy(current,0,frame,0,124);
+        System.arraycopy(prior,0,frame,124,124);
+        System.arraycopy(current,0,prior,0,124);
+    }
+    void reset(){
+        java.util.Arrays.fill(reduced,(short)0);
+        java.util.Arrays.fill(current,(byte)0);
+        java.util.Arrays.fill(prior,(byte)0);
+        java.util.Arrays.fill(memory,0);
+        index=32;
+    }
+
     void encode(short[] input,byte[] frame){
         if(input.length!=480 || frame.length!=244)throw new IllegalArgumentException();
+        block(input,frame,1);
+    }
+    private void block(short[] input,byte[] frame,int kind){
         int level=input[0];
-        frame[0]=1;
+        frame[0]=(byte)kind;
         frame[1]=(byte)level;
         frame[2]=(byte)(level>>8);
         frame[3]=(byte)index;

@@ -15,9 +15,9 @@ public final class MicService extends Service {
     private static final String CHANNEL="mic";
     private volatile boolean done, approved, live;
     private final UsbLink connection=new UsbLink();
-    private volatile boolean locked, lossless;
+    private volatile boolean locked, lossless, protect, preferRaw;
     private volatile AudioRecord recorder;
-    static volatile boolean phoneLock,remotePaused,fullQuality;
+    static volatile boolean phoneLock,remotePaused,fullQuality,protectedAudio,rawActive;
     static volatile long connectedAt;
     private volatile String exit="USB disconnected. Your microphone is off.";
     private NotificationManager manager;
@@ -57,6 +57,9 @@ public final class MicService extends Service {
         detail="";
         locked=intent.getBooleanExtra("muted",false);
         fullQuality=lossless=intent.getBooleanExtra("lossless",false);
+        protectedAudio=protect=!lossless && intent.getBooleanExtra("protect",false);
+        preferRaw=intent.getBooleanExtra("raw",false);
+        rawActive=false;
         phoneLock=locked;remotePaused=false;connectedAt=0;
         current=this;
         state=READY;
@@ -140,18 +143,30 @@ public final class MicService extends Service {
                 stream(session,link);
             }
         } catch(Exception e){
-            if(!done && state==READY)exit="Could not pair. Select MIDI in USB settings and use QuietWire 1.1 on both devices.";
+            if(!done && state==READY)exit="Could not pair. Select MIDI in USB settings and open QuietWire on Windows.";
         } finally{
             disconnect();
             if(current==this)stopSelf();
         }
     }
 
-    private AudioRecord openMic() {
+    private AudioRecord openMic(){
+        if(preferRaw){
+            try{
+                AudioRecord mic=startSource(MediaRecorder.AudioSource.UNPROCESSED);
+                rawActive=true;
+                return mic;
+            }catch(RuntimeException ignored){}
+        }
+        rawActive=false;
+        return startSource(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+    }
+
+    private AudioRecord startSource(int source) {
         int min=AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
         if(min<=0) throw new IllegalStateException();
-        AudioRecord mic=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,3840));
+        AudioRecord mic=new AudioRecord(source,
+                48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,15360));
         try {
             if(mic.getState()!=AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
             mic.startRecording();
@@ -167,7 +182,7 @@ public final class MicService extends Service {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         VoiceCodec codec=new VoiceCodec();
         short[] samples=new short[480];
-        byte[] audio=new byte[lossless?961:244], encrypted=new byte[audio.length+20];
+        byte[] audio=new byte[lossless?961:protect?248:244], encrypted=new byte[audio.length+20];
         byte[] paused=new byte[1], sealedPause=new byte[21];
         try{
             while(!done){
@@ -176,6 +191,7 @@ public final class MicService extends Service {
                         recorder.release();recorder=null;
                         Arrays.fill(samples,(short)0);
                         Arrays.fill(audio,(byte)0);
+                        codec.reset();
                     }
                     peak=0;
                     update(MUTED,"Muted · microphone off");
@@ -208,13 +224,15 @@ public final class MicService extends Service {
                         audio[1+2*i]=(byte)samples[i];
                         audio[2+2*i]=(byte)(samples[i]>>8);
                     }
-                }else codec.encode(samples,audio);
+                }else if(protect)codec.protect(samples,audio);
+                else codec.encode(samples,audio);
                 if(!done && !locked && live)session.send(audio,encrypted,link);
             }
         }finally{
             if(recorder!=null){recorder.release();recorder=null;}
             Arrays.fill(samples,(short)0);
             Arrays.fill(audio,(byte)0);
+            codec.reset();
         }
     }
 }

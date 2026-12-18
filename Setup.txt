@@ -1,4 +1,4 @@
-QuietWire 1.1   /   Android USB microphone for Windows
+QuietWire 1.2   /   Android USB microphone for Windows
 ======================================================
 
 Open QuietWire.exe. It starts looking for your phone immediately.
@@ -7,7 +7,9 @@ You do not need a ZIP, setup script, ADB or USB debugging.
 First use
   Scan the QR code in QuietWire with the phone's camera. Install or
   update the Android app from the QuietWire GitHub release. Update
-  both devices to 1.1. The old 1.0 app cannot pair with this version.
+  both devices to 1.2. For offline setup click Save APK, transfer the
+  file to Android using File transfer, then open it to install.
+  The old 1.0 app cannot pair with this version.
   If you enabled USB debugging for 1.0, you can now turn it off.
 
   To use the phone in Windows calls you need the VB-CABLE driver once.
@@ -18,9 +20,11 @@ First use
 
 Connect
   1. Plug one phone into your PC with a USB data cable. Unlock it.
-  2. Tap the Android USB notification and choose MIDI under Use USB for.
+  2. Tap Choose MIDI & pair in QuietWire on Android. Select USB > MIDI
+     and return to QuietWire. If your phone blocks the shortcut, tap
+     the USB notification and choose MIDI under Use USB for.
      You may need to do this after reconnecting the USB cable.
-  3. In QuietWire on Android, tap Pair with PC and allow microphone
+  3. In QuietWire on Android, tap Pair with PC if needed. Allow microphone
      access. Notifications give you a Stop button. Check both codes.
      Only tap Codes match if they are identical. Otherwise tap Stop.
   4. In your calling app, select CABLE Output (VB-Audio Virtual Cable)
@@ -35,8 +39,21 @@ Mute and audio
   Click Noise suppression to cycle modes. Light uses RNNoise. Strong
   uses the optional DeepFilterNet3 CPU plugin. See the README or run
   Get-Strong.ps1 from the optional ZIP to install the verified plugin.
-  Start at 0 dB. For full 16-bit PCM, enable Lossless audio on Android
-  before pairing. Return to Voice mode if there are gaps in the sound.
+  Start at 0 dB. For full 16-bit PCM, pick Audio mode > Lossless on
+  Android before pairing. Voice sends compressed 48 kHz audio.
+  To hear yourself, open Listen to myself and select the output used by
+  your headphones. Start at low volume. You can reopen this menu to
+  change volume or stop listening. Disconnect turns monitoring off.
+
+If your voice cuts out
+  Click Audio diagnostics or the counters above the mic controls.
+  For playback resets, try Stable. Auto adapts to delays. Fast reduces
+  delay on steady connections. Changing the buffer briefly pauses playback.
+  For USB packet loss select Protected in Android's Audio mode before
+  pairing. It sends a backup of the previous 10 ms at 24 kHz.
+  If local monitoring sounds fine, check voice activation and noise
+  settings in your calling app. For on-device processing, try Use
+  unprocessed phone mic if the phone supports it.
 
 Troubleshooting
   If the app says Waiting for USB MIDI, check your cable and the MIDI

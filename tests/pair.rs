@@ -107,6 +107,33 @@ fn java_to_rust_usb_midi_with_loss_and_tampering() {
         }
     }
     assert!(10. * (power / noise).log10() > 30.);
+    // Remove one entire authenticated packet, then recover its samples from
+    // the next packet. The encoder must forget all prior data at mute.
+    let mut previous = Vec::new();
+    for i in 0..5 {
+        let mut bytes = packet();
+        if i == 2 {
+            continue;
+        }
+        let (data, gap) = session.open(&mut bytes).unwrap();
+        assert_eq!(gap, u32::from(i == 3));
+        let [backup, current] = codec::blocks(data, gap, true).unwrap();
+        let now = codec::decode(current.unwrap()).unwrap();
+        let sample = |data: &[u8]| i16::from_le_bytes([data[380], data[381]]) as i32;
+        assert!((sample(&now) - (3000 + i * 2000)).abs() < 12);
+        if i == 3 {
+            let recovered = codec::decode(backup.unwrap()).unwrap();
+            assert!((sample(&recovered) - 7000).abs() < 12);
+        } else {
+            assert!(backup.is_none());
+            if i == 1 {
+                assert_eq!(previous, &data[124..]);
+            } else {
+                assert!(data[124..].iter().all(|v| *v == 0));
+            }
+        }
+        previous = data[..124].to_vec();
+    }
     session.command(&mut pipe, 2).unwrap();
     assert!(child.wait().unwrap().success());
 }

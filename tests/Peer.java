@@ -45,6 +45,14 @@ public final class Peer implements Framing.Channel {
             codec.encode(samples,voice);
             s.send(voice,new byte[264],peer);
         }
+        codec.reset();
+        for(int i=0;i<5;i++){
+            if(i==4)codec.reset();
+            for(int j=0;j<480;j++)samples[j]=(short)(i*2000+3000);
+            byte[] prot=new byte[248];
+            codec.protect(samples,prot);
+            s.send(prot,new byte[268],peer);
+        }
         try{s.readLive(peer);throw new AssertionError("stop ignored");}catch(IOException expected){}
     }
 }

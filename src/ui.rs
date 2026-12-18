@@ -16,7 +16,7 @@ use windows_sys::{
     },
 };
 const W: i32 = 766;
-const H: i32 = 526;
+const H: i32 = 614;
 const BG: u32 = 0x111314;
 const CARD: u32 = 0x191c1e;
 const TEXT: u32 = 0xf5f6f7;
@@ -26,7 +26,7 @@ const RED: u32 = 0xff858b;
 const EDGE: u32 = 0x303437;
 const AMBER: u32 = 0xffd18c;
 const TRANSPARENT_KEY: u32 = 0x010101;
-const TARGETS: [(i32, i32, i32, i32); 11] = [
+const TARGETS: [(i32, i32, i32, i32); 18] = [
     (52, 379, 280, 52),
     (391, 381, 344, 68),
     (391, 242, 344, 67),
@@ -38,6 +38,13 @@ const TARGETS: [(i32, i32, i32, i32); 11] = [
     (706, 10, 46, 43),
     (423, 188, 279, 34),
     (142, 131, 100, 100),
+    (25, 568, 391, 40),
+    (24, 473, 336, 74),
+    (395, 506, 112, 38),
+    (507, 506, 112, 38),
+    (619, 506, 112, 38),
+    (79, 328, 226, 32),
+    (270, 13, 220, 40),
 ];
 const NONE: usize = 99;
 
@@ -232,13 +239,13 @@ impl Canvas {
             self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 2, c);
         }
     }
-    unsafe fn setup(&self, v: &View) {
+    unsafe fn setup(&self, v: &View, hover: usize) {
         self.box_(24, 75, 336, 382, 22, 0x353c32);
         self.box_(25, 76, 334, 380, 21, 0x191e1b);
         self.label(
             "Get QuietWire on Android",
             34,
-            87,
+            80,
             316,
             37,
             20,
@@ -249,7 +256,7 @@ impl Canvas {
         self.label(
             "Scan to install or update the APK",
             34,
-            123,
+            112,
             316,
             24,
             14,
@@ -257,7 +264,7 @@ impl Canvas {
             0xb7bdb9,
             true,
         );
-        self.box_(99, 158, 186, 186, 13, 0xffffff);
+        self.box_(99, 139, 186, 186, 13, 0xffffff);
         // Precomputed 37 x 37 QR for the exact APK release on GitHub.
         let brush = CreateSolidBrush(rgb(0x0d100e));
         for (row, line) in include_str!("apk.qr").lines().enumerate() {
@@ -265,13 +272,26 @@ impl Canvas {
                 if dark == b'1' {
                     FillRect(
                         self.dc,
-                        &self.rect(118 + col as i32 * 4, 177 + row as i32 * 4, 4, 4),
+                        &self.rect(118 + col as i32 * 4, 158 + row as i32 * 4, 4, 4),
                         brush,
                     );
                 }
             }
         }
         DeleteObject(brush);
+        if !APK.is_empty() {
+            self.label(
+                "Save APK for offline setup  ↓",
+                79,
+                328,
+                226,
+                32,
+                14,
+                true,
+                if hover == 16 { TEXT } else { MINT },
+                true,
+            );
+        }
         let ready = v.midi;
         self.box_(53, 365, 278, 1, 0, 0x343b35);
         self.label(
@@ -296,8 +316,8 @@ impl Canvas {
             )
         } else if v.info == crate::usb::MISSING || v.info.starts_with("Starting") {
             (
-                "Plug in the phone. Tap its USB",
-                "notification and choose MIDI.",
+                "On Android, tap Choose MIDI & pair.",
+                "Select MIDI, then return to the app.",
             )
         } else {
             (v.info, "Open Setup guide for help.")
@@ -307,7 +327,7 @@ impl Canvas {
     }
     unsafe fn hero(&self, a: &App, v: &View) {
         if v.busy && !v.live && v.code.is_empty() {
-            self.setup(v);
+            self.setup(v, a.hover.get());
             return;
         }
         let hover = a.hover.get();
@@ -506,16 +526,35 @@ impl Canvas {
         self.wave(27, 34, MINT);
         self.label("QuietWire", 65, 12, 128, 41, 23, true, TEXT, false);
         self.box_(190, 21, 61, 24, 9, 0x222b21);
-        self.label("v1.1", 190, 20, 61, 25, 13, true, MINT, true);
-        if v.live {
-            let time = format!(
-                "{:02}:{:02}   ·   {} lost",
+        self.label("v1.2", 190, 20, 61, 25, 13, true, MINT, true);
+        let diagnostics = if v.live {
+            format!(
+                "{:02}:{:02}   ·   {} lost   ·   {} resets",
                 v.seconds / 60,
                 v.seconds % 60,
-                v.dropped
-            );
-            self.label(&time, 270, 12, 220, 41, 14, false, DIM, true);
-        }
+                v.dropped,
+                v.glitches
+            )
+        } else {
+            "Audio diagnostics".to_string()
+        };
+        self.label(
+            &diagnostics,
+            270,
+            12,
+            220,
+            41,
+            14,
+            false,
+            if hover == 17 {
+                MINT
+            } else if v.glitches > 0 || v.dropped > v.recovered {
+                AMBER
+            } else {
+                DIM
+            },
+            true,
+        );
         self.label(
             "Setup guide",
             517,
@@ -712,8 +751,91 @@ impl Canvas {
                 self.label("AltGr", 675, y - 15, 58, 30, 14, true, TEXT, true);
             }
         }
-        self.box_(24, 475, W - 48, 1, 0, 0x292c2e);
-        self.box_(28, 497, 8, 8, 4, if v.cable { MINT } else { AMBER });
+        self.box_(
+            24,
+            473,
+            336,
+            74,
+            16,
+            if hover == 12 { 0x28322b } else { CARD },
+        );
+        // Headphones and the currently selected endpoint.
+        let accent = if v.monitor.is_some() { MINT } else { DIM };
+        self.line(
+            &[
+                (44, 513),
+                (44, 506),
+                (47, 500),
+                (52, 497),
+                (58, 497),
+                (63, 500),
+                (66, 506),
+                (66, 513),
+            ],
+            2,
+            accent,
+        );
+        self.box_(43, 508, 7, 10, 3, accent);
+        self.box_(60, 508, 7, 10, 3, accent);
+        self.label("Listen to myself", 80, 483, 188, 26, 16, true, TEXT, false);
+        let desc = if let Some(e) = &v.monitor {
+            e.name.clone()
+        } else if v.monitor_failed {
+            "Output unavailable · choose again".into()
+        } else {
+            "Choose your headphones".into()
+        };
+        self.label(
+            &desc,
+            80,
+            510,
+            260,
+            23,
+            14,
+            false,
+            if v.monitor_failed { AMBER } else { DIM },
+            false,
+        );
+        let state = if v.monitor.is_some() {
+            format!("{}%", v.volume)
+        } else {
+            "Off".into()
+        };
+        self.label(&state, 268, 485, 53, 24, 14, true, accent, true);
+        self.line(&[(327, 494), (331, 498), (335, 494)], 2, accent);
+        self.label("Audio buffer", 393, 474, 180, 25, 16, true, TEXT, false);
+        let annotation = if v.live && v.queued > 0 {
+            format!("{} ms queued", v.queued)
+        } else {
+            match v.settings.buffer {
+                1 => "Lower delay",
+                2 => "For choppy audio",
+                _ => "Adapts to delays",
+            }
+            .to_string()
+        };
+        self.label(&annotation, 531, 474, 202, 25, 14, false, DIM, true);
+        self.box_(392, 506, 342, 38, 10, CARD);
+        for (i, title) in ["Auto", "Fast", "Stable"].into_iter().enumerate() {
+            let x = 395 + 112 * i as i32;
+            let selected = v.settings.buffer == i as u8;
+            if selected || hover == 13 + i {
+                self.box_(x, 509, 112, 32, 8, if selected { 0x303f29 } else { EDGE });
+            }
+            self.label(
+                title,
+                x,
+                509,
+                112,
+                32,
+                14,
+                true,
+                if selected { MINT } else { DIM },
+                true,
+            );
+        }
+        self.box_(24, 563, W - 48, 1, 0, 0x292c2e);
+        self.box_(28, 585, 8, 8, 4, if v.cable { MINT } else { AMBER });
         self.label(
             if v.cable {
                 "Windows input     /     CABLE Output"
@@ -723,7 +845,7 @@ impl Canvas {
                 "Meter only     /     Get VB-CABLE from vb-audio.com  ↗"
             },
             47,
-            481,
+            569,
             415,
             39,
             14,
@@ -733,7 +855,9 @@ impl Canvas {
         );
         self.label(
             if v.live {
-                if v.lossless {
+                if v.protected {
+                    "Protected   /   24 kHz"
+                } else if v.lossless {
                     "Lossless   /   48 kHz"
                 } else {
                     "Voice   /   48 kHz"
@@ -742,7 +866,7 @@ impl Canvas {
                 "USB MIDI   /   No debugging"
             },
             545,
-            481,
+            569,
             196,
             39,
             14,
@@ -766,31 +890,181 @@ fn color(v: &View) -> u32 {
         DIM
     }
 }
+const APK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/QuietWire.apk"));
+
+unsafe fn save_apk(h: HWND) {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    if APK.is_empty() {
+        return;
+    }
+    let mut name = [0u16; 1024];
+    for (dst, ch) in name.iter_mut().zip("QuietWire-1.2.apk".encode_utf16()) {
+        *dst = ch;
+    }
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: h,
+        lpstrFilter: w!("Android application (*.apk)\0*.apk\0"),
+        lpstrFile: name.as_mut_ptr(),
+        nMaxFile: name.len() as u32,
+        lpstrDefExt: w!("apk"),
+        lpstrTitle: w!("Save the phone app for offline installation"),
+        Flags: OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | OFN_OVERWRITEPROMPT
+            | OFN_EXPLORER
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    if GetSaveFileNameW(&mut dialog) == 0 {
+        return;
+    }
+    let Some(end) = name.iter().position(|v| *v == 0) else {
+        return;
+    };
+    let path = PathBuf::from(OsString::from_wide(&name[..end]));
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("apk"))
+        || std::fs::write(&path, APK).is_err()
+    {
+        MessageBoxW(
+            h,
+            w!("Choose a writable folder and a file name ending in .apk."),
+            w!("Could not save phone app"),
+            MB_OK | MB_ICONWARNING,
+        );
+    } else {
+        MessageBoxW(h,w!("Copy the APK to your phone using USB File transfer. Open the file on the phone to install it, then switch USB to MIDI."),w!("Phone app saved"),MB_OK);
+    }
+}
+
+unsafe fn menu_item(menu: HMENU, id: usize, label: &str, selected: bool) {
+    let label: Vec<_> = label.replace('&', "&&").encode_utf16().chain([0]).collect();
+    AppendMenuW(
+        menu,
+        if id == 0 {
+            MF_GRAYED
+        } else if selected {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        },
+        id,
+        label.as_ptr(),
+    );
+}
+
 impl App {
+    unsafe fn listen(&self, window: HWND) {
+        let snapshot = self.last.borrow().clone();
+        let endpoints = crate::audio::monitor_choices().unwrap_or_default();
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        menu_item(menu, 0, "Use headphones to prevent feedback", false);
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        menu_item(menu, 1, "Off", snapshot.monitor.is_none());
+        if endpoints.is_empty() {
+            menu_item(menu, 0, "No other playback devices found", false);
+        }
+        for (i, e) in endpoints.iter().enumerate() {
+            menu_item(menu, 200 + i, &e.name, snapshot.monitor.as_ref() == Some(e));
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        menu_item(menu, 0, "Listening volume", false);
+        for volume in [10u8, 25, 50, 75, 100] {
+            menu_item(
+                menu,
+                volume as usize + 2,
+                &format!("{volume}%"),
+                snapshot.volume == volume,
+            );
+        }
+        let mut pt = POINT {
+            x: scale(30, self.dpi),
+            y: scale(538, self.dpi),
+        };
+        ClientToScreen(window, &mut pt);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            0,
+            window,
+            null(),
+        ) as usize;
+        DestroyMenu(menu);
+        let mut link = self.shared.lock().unwrap();
+        let v = &mut link.view;
+        match id {
+            1 => {
+                v.monitor = None;
+                v.monitor_failed = false;
+            }
+            12 | 27 | 52 | 77 | 102 => v.volume = (id - 2) as u8,
+            200.. => {
+                v.monitor = endpoints.get(id - 200).cloned();
+                v.monitor_failed = false;
+            }
+            _ => {}
+        }
+    }
+
+    unsafe fn details(&self, window: HWND) {
+        let v = self.last.borrow().clone();
+        let stats=format!("USB packets missed     {}\nAudio blocks recovered     {}\nCable playback resets     {}\nAudio queued on cable     {} ms\n\nUSB gaps? Choose Protected on the phone before pairing.\n\nPlayback resets? Try Stable. Fast reduces delay on a steady connection. Auto starts at 80 ms and increases after an interruption.\n\nIf these counters stay at zero, compare Listen to myself with your chat app. Check its voice activation and noise settings.",v.dropped,v.recovered,v.glitches,v.queued);
+        let wide: Vec<_> = stats.encode_utf16().chain([0]).collect();
+        MessageBoxW(
+            window,
+            wide.as_ptr(),
+            w!("Audio diagnostics   ·   Current or last session"),
+            MB_OK,
+        );
+    }
+
     fn hit(&self, l: LPARAM) -> usize {
         let px = (l as i16 as i32) * 96 / self.dpi;
         let py = ((l >> 16) as i16 as i32) * 96 / self.dpi;
-        if (25..405).contains(&px)
-            && (481..521).contains(&py)
-            && !self.last.borrow().cable
-            && !self.last.borrow().cable_busy
-        {
-            return 11;
-        }
-        if self.last.borrow().busy
-            && !self.last.borrow().live
-            && self.last.borrow().code.is_empty()
-            && px < 360
-            && py >= 70
-        {
-            return NONE;
-        }
+        let showing_qr = self.showing_setup();
+        let v = self.last.borrow();
         TARGETS
             .iter()
-            .position(|&(x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
-            .unwrap_or(NONE)
+            .enumerate()
+            .find(|&(id, &(x, y, w, h))| {
+                let visible = match id {
+                    0 | 10 => !showing_qr,
+                    11 => !v.cable && !v.cable_busy,
+                    16 => showing_qr && !APK.is_empty(),
+                    _ => true,
+                };
+                visible && px >= x && px < x + w && py >= y && py < y + h
+            })
+            .map_or(NONE, |(id, _)| id)
+    }
+    fn showing_setup(&self) -> bool {
+        let v = self.last.borrow();
+        v.busy && !v.live && v.code.is_empty()
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 12 {
+            self.listen(window);
+            self.update(window);
+            return;
+        }
+        if id == 16 {
+            if self.showing_setup() {
+                save_apk(window);
+            }
+            return;
+        }
+        if id == 17 {
+            self.details(window);
+            return;
+        }
         if id == 11 {
             windows_sys::Win32::UI::Shell::ShellExecuteW(
                 window,
@@ -814,7 +1088,7 @@ impl App {
         if id == 0 {
             Link::toggle(&self.shared);
         } else if id == 6 {
-            MessageBoxW(window,w!("1. Scan the QR code with your phone camera. Install QuietWire 1.1 or update the older app.\n\n2. Plug in a data cable. On the phone, open Settings → Connected devices → USB and choose MIDI. Leave USB debugging off.\n\n3. Open QuietWire on Android and tap Pair with PC. Allow the microphone, compare both codes and confirm on the phone.\n\n4. Select CABLE Output as the microphone in your voice app. Keep your normal speakers as the playback device.\n\nIf Windows reports no cable, install VB-CABLE from vb-audio.com/Cable and restart. Close other MIDI apps if the port is busy. Press Escape to stop waiting."),w!("QuietWire 1.1  ·  Setup"),MB_OK);
+            MessageBoxW(window,w!("1. Scan the QR code to install or update QuietWire. For offline setup, click Save APK and copy it to the phone in File transfer mode.\n\n2. Open QuietWire on Android. Tap Choose MIDI & pair or tap the USB notification and select MIDI. Return to QuietWire. Leave USB debugging off.\n\n3. Tap Pair with PC if prompted. Allow microphone access. Confirm only if the codes match.\n\n4. Use CABLE Output in your calling app. To hear yourself, select your headphones under Listen to myself. Start at low volume.\n\nChoppy audio? Select Stable. For missing USB frames, try Protected on Android before pairing. Click Audio diagnostics for details."),w!("QuietWire 1.2  ·  Setup"),MB_OK);
         } else {
             let mut link = self.shared.lock().unwrap();
             let v = &mut link.view;
@@ -840,6 +1114,7 @@ impl App {
                 3 => v.settings.gain = (v.settings.gain - 3).max(-12),
                 4 => v.settings.gain = (v.settings.gain + 3).min(18),
                 5 => v.settings.overlay = !v.settings.overlay,
+                13..=15 => v.settings.buffer = (id - 13) as u8,
                 _ => return,
             }
             if id != 1 {
@@ -1004,26 +1279,45 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             }
             WM_KEYDOWN if l & (1 << 30) == 0 => match w as u16 {
                 VK_TAB => {
-                    let step = if GetKeyState(VK_SHIFT.into()) < 0 {
-                        8
-                    } else {
-                        1
-                    };
-                    let old = a.focus.get();
-                    a.focus.set(if old == NONE {
-                        if step == 1 {
-                            0
-                        } else {
-                            8
-                        }
-                    } else {
-                        (old + step) % 9
-                    });
+                    let mut order = vec![
+                        17,
+                        6,
+                        7,
+                        8,
+                        if a.showing_setup() { 16 } else { 0 },
+                        3,
+                        4,
+                        2,
+                        5,
+                        1,
+                        12,
+                        13,
+                        14,
+                        15,
+                    ];
+                    if a.showing_setup() && APK.is_empty() {
+                        order.retain(|v| *v != 16);
+                    }
+                    if !a.last.borrow().cable && !a.last.borrow().cable_busy {
+                        order.push(11);
+                    }
+                    if GetKeyState(VK_SHIFT.into()) < 0 {
+                        order.reverse();
+                    }
+                    let next = order
+                        .iter()
+                        .position(|v| *v == a.focus.get())
+                        .map_or(0, |i| (i + 1) % order.len());
+                    a.focus.set(order[next]);
                     InvalidateRect(h, null(), 0);
                 }
                 VK_RETURN | VK_SPACE => a.act(
                     if a.focus.get() == NONE {
-                        0
+                        if a.showing_setup() {
+                            6
+                        } else {
+                            0
+                        }
                     } else {
                         a.focus.get()
                     },
@@ -1054,6 +1348,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
 }
 
 pub unsafe fn run() {
+    let _com = crate::audio::Com::init().ok();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
     let dpi = GetDpiForSystem() as i32;
     let px = |n| scale(n, dpi);

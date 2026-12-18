@@ -98,7 +98,7 @@ impl Session {
 
     pub fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<(&'a [u8], u32), &'static str> {
         const BAD: &str = "Audio verification failed. Disconnected.";
-        if !matches!(packet.len(), 21 | 264 | 981) {
+        if !matches!(packet.len(), 21 | 264 | 268 | 981) {
             return Err(BAD);
         }
         let n = u32::from_be_bytes(packet[..4].try_into().unwrap());

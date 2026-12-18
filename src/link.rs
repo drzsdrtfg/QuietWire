@@ -1,5 +1,5 @@
 use crate::{
-    audio::{Cable, Com},
+    audio::{Cable, Com, Endpoint},
     dsp::Voice,
     framing::{Channel, AUDIO as VOICE, HELLO},
     protocol::Session,
@@ -16,6 +16,7 @@ pub struct Settings {
     pub overlay: bool,
     pub noise: u8,
     pub gain: i32,
+    pub buffer: u8,
 }
 impl Settings {
     fn path() -> Option<std::path::PathBuf> {
@@ -40,13 +41,21 @@ impl Settings {
                 .and_then(|v| v.parse::<i32>().ok())
                 .unwrap_or(0)
                 .clamp(-12, 18),
+            buffer: parts
+                .next()
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(0)
+                .min(2),
         }
     }
     pub fn save(&self) {
         if let Some(path) = Self::path() {
             let _ = std::fs::write(
                 path,
-                format!("{} {} {}", self.overlay as u8, self.noise, self.gain),
+                format!(
+                    "{} {} {} {}",
+                    self.overlay as u8, self.noise, self.gain, self.buffer
+                ),
             );
         }
     }
@@ -64,6 +73,13 @@ pub struct View {
     pub phone_muted: bool,
     pub locked: bool,
     pub lossless: bool,
+    pub protected: bool,
+    pub monitor: Option<Endpoint>,
+    pub monitor_failed: bool,
+    pub volume: u8,
+    pub recovered: u32,
+    pub glitches: u32,
+    pub queued: u32,
     pub seconds: u64,
     pub dropped: u32,
     pub info: &'static str,
@@ -83,6 +99,13 @@ impl View {
             phone_muted: false,
             locked: false,
             lossless: false,
+            protected: false,
+            monitor: None,
+            monitor_failed: false,
+            volume: 25,
+            recovered: 0,
+            glitches: 0,
+            queued: 0,
             seconds: 0,
             dropped: 0,
             info: "Starting the USB connection…",
@@ -137,26 +160,45 @@ impl Link {
         }
         link.stop = false;
         link.view.busy = true;
-        link.view.dropped = 0;
+        link.view.queued = 0;
+        link.view.protected = false;
+        link.view.monitor_failed = false;
         link.view.seconds = 0;
         link.view.lossless = false;
         link.view.info = "Starting the USB connection…";
-        let shared = shared.clone();
+        Self::listen(shared.clone());
+    }
+
+    fn listen(shared: Shared) {
         thread::spawn(move || {
             let result = run(&shared);
             let mut link = shared.lock().unwrap();
+            let again = !link.stop
+                && (link.view.live || !link.view.code.is_empty())
+                && matches!(result, Err(LOST | crate::usb::LOST));
             link.view.midi = false;
+            link.view.monitor = None;
+            link.view.monitor_failed = false;
+            link.view.queued = 0;
             link.view.locked = false;
-            link.view.busy = false;
+            link.view.busy = again;
             link.view.live = false;
             link.view.phone_muted = false;
             link.view.code.clear();
             link.view.peak = 0;
-            link.view.info = if link.stop {
+            link.view.info = if again {
+                "Starting the USB connection…"
+            } else if link.stop {
                 "Disconnected. Your microphone is off."
             } else {
                 result.err().unwrap_or("Phone disconnected.")
             };
+            if again {
+                // Discard the old WinMM callback queue. Pairing and confirmation
+                // start from scratch. Never resume monitoring or capture on our own.
+                drop(link);
+                Self::listen(shared);
+            }
         });
     }
 }
@@ -222,6 +264,11 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
     {
         let mut link = shared.lock().unwrap();
         link.view.code = session.code.clone();
+        link.view.dropped = 0;
+        link.view.glitches = 0;
+        link.view.recovered = 0;
+        link.view.protected = false;
+        link.view.lossless = false;
         link.view.info = "Confirm on your phone only if both codes match.";
     }
     let result = stream(shared, &mut cable, &mut bridge, &mut session);
@@ -236,6 +283,13 @@ fn stream(
     session: &mut Session,
 ) -> Result<(), &'static str> {
     let mut voice = Voice::default();
+    let mut monitor: Option<(Endpoint, Cable)> = None;
+    let mut auto_ms = 80;
+    let mut listen_ms = 30;
+    let mut continuous = false;
+    let mut applied = None;
+    let mut recovered = 0u32;
+    let mut output_errors = 0u32;
     let mut strong = None;
     let mut last = None;
     let mut sent = Instant::now();
@@ -245,16 +299,58 @@ fn stream(
     let mut gaps = 0;
     let mut checked_audio = Instant::now();
     loop {
-        let (muted, enhance) = {
+        let (muted, enhance, listen, buffer) = {
             let link = shared.lock().unwrap();
             if link.stop {
                 return Ok(());
             }
-            (link.view.muted, link.view.settings.noise == 2)
+            (
+                link.view.muted,
+                link.view.settings.noise == 2,
+                link.view.monitor.clone(),
+                link.view.settings.buffer,
+            )
         };
+        if applied != Some(buffer) {
+            if applied.is_some() {
+                if let Some((_, out)) = monitor.as_mut() {
+                    if out.mute().is_err() {
+                        monitor = None;
+                    }
+                }
+                if let Some(output) = cable.as_mut() {
+                    output.mute().map_err(|_| AUDIO)?;
+                }
+            }
+            applied = Some(buffer);
+            auto_ms = 80;
+            listen_ms = 30;
+        }
+        if monitor.as_ref().map(|(e, _)| e) != listen.as_ref() {
+            monitor = None;
+            listen_ms = 30;
+            if let Some(e) = listen {
+                match Cable::monitor(&e) {
+                    Ok(Some(out)) => monitor = Some((e, out)),
+                    _ => {
+                        let mut link = shared.lock().unwrap();
+                        if link.view.monitor.as_ref() == Some(&e) {
+                            link.view.monitor = None;
+                            link.view.monitor_failed = true;
+                        }
+                    }
+                }
+            }
+        }
         if last != Some(muted) || sent.elapsed() >= Duration::from_millis(350) {
             session.command(bridge, u8::from(!muted))?;
             if muted && last != Some(true) {
+                continuous = false;
+                if let Some((_, out)) = monitor.as_mut() {
+                    if out.mute().is_err() {
+                        monitor = None;
+                    }
+                }
                 if let Some(output) = cable.as_mut() {
                     output.mute().map_err(|_| AUDIO)?;
                 }
@@ -288,7 +384,10 @@ fn stream(
         if frame == [2] && started.is_none() {
             continue;
         }
-        if !matches!((frame[0], frame.len()), (0 | 3, 1) | (1, 244) | (4, 961)) {
+        if !matches!(
+            (frame[0], frame.len()),
+            (0 | 3, 1) | (1, 244) | (4, 961) | (5, 248)
+        ) {
             return Err("Invalid voice frame.");
         }
         let (settings, skip) = {
@@ -302,6 +401,7 @@ fn stream(
             view.phone_muted = frame[0] == 0 || view.locked;
             if !view.phone_muted {
                 view.lossless = frame[0] == 4;
+                view.protected = frame[0] == 5;
             }
             view.info = if view.locked {
                 "Muted on the phone. Only the phone can release it."
@@ -315,19 +415,28 @@ fn stream(
                 "VB-CABLE unavailable. Retrying automatically."
             } else if !view.cable {
                 "Meter only. Install VB-CABLE to use the mic."
-            } else if gaps > 5 && view.lossless {
-                "USB frames lost. Reconnect with Lossless off."
+            } else if gaps.saturating_sub(recovered) > 5 && !view.protected {
+                "USB gaps detected. Try Protected mode on Android."
+            } else if view.glitches > 2 && view.settings.buffer != 2 {
+                "Audio running late. Try the Stable buffer."
             } else {
                 "Select CABLE Output in your voice app."
             };
             let skip = view.muted || view.phone_muted || muted;
             if skip {
                 view.peak = 0;
+                view.queued = 0;
             }
             (view.settings.clone(), skip)
         };
         if skip {
+            continuous = false;
             if !paused {
+                if let Some((_, out)) = monitor.as_mut() {
+                    if out.mute().is_err() {
+                        monitor = None;
+                    }
+                }
                 if let Some(out) = cable.as_mut() {
                     out.mute().map_err(|_| AUDIO)?;
                 }
@@ -338,25 +447,73 @@ fn stream(
             continue;
         }
         paused = false;
-        let pcm = crate::codec::decode(frame)?;
-        let (audio, peak) = if settings.noise == 2 {
-            let Some(processor) = strong.as_mut() else {
-                continue;
+        let blocks = crate::codec::blocks(frame, gap, continuous)?;
+        if blocks[0].is_some() {
+            recovered = recovered.saturating_add(1);
+        }
+        continuous = true;
+        for block in blocks.into_iter().flatten() {
+            let pcm = crate::codec::decode(block)?;
+            let (audio, peak) = if settings.noise == 2 {
+                let Some(processor) = strong.as_mut() else {
+                    continue;
+                };
+                let Some(filtered) = processor.process(&pcm)? else {
+                    shared.lock().unwrap().view.info = "Loading DeepFilterNet3…";
+                    continue;
+                };
+                voice.render(&filtered, false, settings.gain)
+            } else {
+                voice.render(&pcm, settings.noise == 1, settings.gain)
             };
-            let Some(filtered) = processor.process(&pcm)? else {
-                shared.lock().unwrap().view.info = "Loading DeepFilterNet3…";
-                continue;
-            };
-            voice.render(&filtered, false, settings.gain)
-        } else {
-            voice.render(&pcm, settings.noise == 1, settings.gain)
-        };
-        let mut link = shared.lock().unwrap();
-        if !link.view.muted && !link.stop {
-            if let Some(output) = cable.as_mut() {
-                output.write(&audio).map_err(|_| AUDIO)?;
+            let mut link = shared.lock().unwrap();
+            if !link.view.muted && !link.stop {
+                if let Some(output) = cable.as_mut() {
+                    let delay = match buffer {
+                        1 => 30,
+                        2 => 120,
+                        _ => auto_ms,
+                    };
+                    let before = output.glitches;
+                    if output.write(&audio, delay, 100).is_err() {
+                        output_errors = output_errors
+                            .saturating_add(output.glitches)
+                            .saturating_add(1);
+                        *cable = None;
+                        link.view.cable = false;
+                        link.view.cable_busy = true;
+                        link.view.queued = 0;
+                        link.view.glitches = output_errors;
+                    } else {
+                        if output.glitches != before && buffer == 0 {
+                            auto_ms = (auto_ms + 20).min(120);
+                        }
+                        link.view.glitches = output_errors.saturating_add(output.glitches);
+                        link.view.queued = output.queued_ms;
+                    }
+                }
+                // Never route a monitor to a fallback device, even if the default changes.
+                if let Some((endpoint, out)) = monitor.as_mut() {
+                    let before = out.glitches;
+                    if link.view.monitor.as_ref() == Some(endpoint)
+                        && out
+                            .write(
+                                &audio,
+                                if buffer == 2 { 90 } else { listen_ms },
+                                link.view.volume,
+                            )
+                            .is_err()
+                    {
+                        monitor = None;
+                        link.view.monitor = None;
+                        link.view.monitor_failed = true;
+                    } else if buffer == 0 && before != out.glitches {
+                        listen_ms = (listen_ms + 20).min(90);
+                    }
+                }
+                link.view.recovered = recovered;
+                link.view.peak = peak.max(link.view.peak * 92 / 100);
             }
-            link.view.peak = peak.max(link.view.peak * 92 / 100);
         }
     }
 }

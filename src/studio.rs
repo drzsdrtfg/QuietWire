@@ -11,10 +11,10 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::System::LibraryLoader::*;
-const MODEL: &[u8] = include_bytes!("../.build/studio/dpdfnet2_48khz_hr.onnx");
-const RUNTIME: &[u8] =
+pub(crate) const MODEL: &[u8] = include_bytes!("../.build/studio/dpdfnet2_48khz_hr.onnx");
+pub(crate) const RUNTIME: &[u8] =
     include_bytes!("../.build/studio/onnxruntime-win-x64-1.32.0/lib/onnxruntime.dll");
-const NOTICES: &[u8] = include_bytes!("../.build/studio/StudioNotices.txt");
+pub(crate) const NOTICES: &[u8] = include_bytes!("../.build/studio/StudioNotices.txt");
 const MODEL_HASH: &str = "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b";
 const DLL_HASH: &str = "348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042";
 const STATE: usize = 56436;

@@ -2,7 +2,7 @@
 
 An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+. Use a USB data cable to stream your phone’s microphone to Windows. QuietWire uses Android’s **USB MIDI** mode. Leave USB debugging off.
 
-**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.5.0) · [Security notes](SECURITY.md)
+**[Download QuietWire.exe for Windows](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.6.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.5.0/QuietWire.apk) · [Checksums and licenses](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.6.0) · [Security notes](SECURITY.md)
 
 ![QuietWire with automatic speech level, the DPDFNet2 HR model and headphone monitoring](docs/windows.png)
 
@@ -17,16 +17,19 @@ An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+.
 
 ## Updates
 
+**Windows 1.6.0 works with Android 1.5.0.** The APK is unchanged for this Windows release. If you already have it, there is nothing to install on the phone.
+
 **Already using 1.4 or newer?** Update directly in each app. For older versions, replace the EXE and install the new APK over the existing app once to keep your settings.
 
-- **Windows** — Click **Updates** and confirm the GitHub check. If a newer version is available, choose whether to download it. End the microphone session before confirming installation. The app keeps the previous EXE alongside it as a versioned `.bak` file and restarts. The app folder must be writable.
+- **Windows** — Click **Updates** and confirm the GitHub check. With 1.6 or newer, approve the download and automatic restart in one step. The app reuses unchanged embedded files and shows the download size before you approve. It checks the complete EXE, ends any active mic session, keeps a versioned `.bak` beside the app and restarts. Pair again to resume. Keep the app in a writable folder.
+- **Moving from Windows 1.4 or 1.5** — These versions download the full EXE once. Disconnect before approving the install and restart. Partial downloads apply to subsequent updates.
 - **Android** — Stop the mic and tap **Check GitHub for updates**. If an update is available, Android may ask you to allow installs from QuietWire. Approve the download and confirm the system installer. You can turn off that permission afterwards.
 
 Both apps verify the release signature and the downloaded file. Starting with 1.5, Android also checks the APK package name, version and signing certificate before requesting installation. Checks happen only on request. The public Windows EXE has no Authenticode signature and Windows may show a SmartScreen warning. [How update verification works](SECURITY.md#updates)
 
 **If Play Protect flags the APK as harmful or blocks installation, stop and leave Play Protect enabled.** A user reported this on version 1.4.0. The cause is unconfirmed. See [how to report a warning](SECURITY.md#play-protect).
 
-**Upgrading from 1.0?** Replace the EXE and update the APK in place. Turn off USB debugging and revoke old debugging authorizations if you no longer need them. Version 1.0 used a different protocol. The 1.5 EXE accepts 1.1 phones in Voice and Lossless modes.
+**Upgrading from 1.0?** Replace the EXE and update the APK in place. Turn off USB debugging and revoke old debugging authorizations if you no longer need them. Version 1.0 used a different protocol. The 1.6 EXE accepts 1.1 phones in Voice and Lossless modes.
 
 ## Controls
 
@@ -40,7 +43,7 @@ Open **Mic overlay → Customize**. For a small crossed-out microphone that appe
 
 ![QuietWire overlay editor showing an icon only while muted](docs/overlay.png)
 
-- Choose **Badge**, **Icon**, **Dot** or **Text**. Preview both states as you adjust size, opacity, colors and labels.
+- Choose **Badge**, **Icon**, **Dot** or **Text**. Use **Overlay size** to resize the entire indicator. In Icon or Dot mode, **Icon size** or **Dot size** changes just the symbol inside it. In Badge or Text mode, use **Custom labels**. Preview both states as you adjust the sliders.
 - Select **Always**, **Connected** or **Muted only**. The first option also shows connection status while idle. The second keeps the overlay visible throughout a paired session.
 - Drag the marker to position the overlay, or use the arrow keys while the map is focused. Click **Display** to cycle between monitors when more than one is available.
 - **Save overlay** keeps the settings on this PC. **Cancel** or **Esc** restores the previous appearance. **Reset defaults** lets you preview the original style before saving.
@@ -102,7 +105,7 @@ Use Windows x64, Visual Studio C++ Build Tools, a Windows 10/11 SDK, stable Rust
 
 The script downloads the pinned Android tools and [model assets](Get-ModelAssets.ps1), verifies their hashes and checks the Microsoft runtime signature. It builds and signs the Android app, embeds it in QuietWire.exe, runs tests and writes the release files to `dist`. The first Android build generates a local signing key under `%LOCALAPPDATA%\QuietWire-Signing`. Its password is protected by Windows DPAPI. Back up your signing credentials securely if you plan to issue updates. Builds signed with another key cannot update the official APK in place.
 
-For official releases, use PowerShell 7.2+ and `.\build.ps1 -SignUpdate` on the signing account. It generates `QuietWire.qwu` alongside the apps. For a fork, change the repository URLs, use your own app ID and APK key, replace the public modulus with one created via `.\Sign-Update.ps1 -Initialize` after moving the existing **public** key out of the fork, and point the QR to your APK. Keep the two signing identities separate. [Release verification](SECURITY.md#updates)
+For official releases, use PowerShell 7.2+ and `.\build.ps1 -SignUpdate` on the signing account. It generates signed `QuietWire.qwu` and `QuietWire.qwi` files alongside the apps. For a Windows-only release, preserve the current signed APK in `dist`, keep its Android version and code, and run `cargo build --release --locked` followed by `.\package.ps1 -SignUpdate`. When changing Android, align the new APK version name with the release version and increment the Android version code. For a fork, change the repository URLs, use your own app ID and APK key, replace the public modulus with one created via `.\Sign-Update.ps1 -Initialize` after moving the existing **public** key out of the fork, and point the QR to your APK. Keep the two signing identities separate. [Release verification](SECURITY.md#updates)
 
 For a Windows-only build, run `.\Get-ModelAssets.ps1` once, then `cargo build --release --locked`. Offline APK export requires `dist/QuietWire.apk` at build time. When distributing your own build, update `src/apk.qr` to point to your own signed APK. See [security details](SECURITY.md) for runtime caching and telemetry controls.
 

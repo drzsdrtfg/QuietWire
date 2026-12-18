@@ -54,7 +54,33 @@ fn target(url: &str) -> Result<(&str, &str)> {
     Ok((host, path))
 }
 
-pub fn get(mut url: String, limit: usize, mut progress: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn get(url: String, limit: usize, progress: impl FnMut(usize)) -> Result<Vec<u8>> {
+    fetch(url, limit, None, progress)
+}
+
+pub fn range(
+    url: String,
+    start: usize,
+    length: usize,
+    progress: impl FnMut(usize),
+) -> Result<Vec<u8>> {
+    let end = start
+        .checked_add(length)
+        .filter(|_| length != 0)
+        .ok_or(ERROR)?;
+    let data = fetch(url, length, Some((start, end - 1)), progress)?;
+    if data.len() != length {
+        return Err(ERROR);
+    }
+    Ok(data)
+}
+
+fn fetch(
+    mut url: String,
+    limit: usize,
+    part: Option<(usize, usize)>,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<u8>> {
     let start = Instant::now();
     unsafe {
         let session = Handle::new(WinHttpOpen(
@@ -86,6 +112,17 @@ pub fn get(mut url: String, limit: usize, mut progress: impl FnMut(usize)) -> Re
                 (&raw const disable).cast(),
                 4,
             ))?;
+            if let Some((start, end)) = part {
+                let header = wide(&format!(
+                    "Range: bytes={start}-{end}\r\nAccept-Encoding: identity\r\n"
+                ));
+                ok(WinHttpAddRequestHeaders(
+                    req.0,
+                    header.as_ptr(),
+                    (header.len() - 1) as u32,
+                    WINHTTP_ADDREQ_FLAG_ADD,
+                ))?;
+            }
             ok(WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0))?;
             ok(WinHttpReceiveResponse(req.0, null_mut()))?;
             let mut status = 0u32;
@@ -112,7 +149,7 @@ pub fn get(mut url: String, limit: usize, mut progress: impl FnMut(usize)) -> Re
                 url = String::from_utf16(&location[..n as usize / 2]).map_err(|_| ERROR)?;
                 continue;
             }
-            if status != 200 {
+            if status != if part.is_some() { 206 } else { 200 } {
                 return Err(ERROR);
             }
             let mut buf = vec![0u8; 65536];
@@ -166,5 +203,13 @@ mod tests {
         )
         .unwrap();
         assert!(bytes.starts_with(b"PK"));
+        let part = range(
+            "https://github.com/drzsdrtfg/QuietWire/releases/latest/download/QuietWire.apk".into(),
+            1024,
+            4096,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(part, bytes[1024..5120]);
     }
 }

@@ -2,7 +2,7 @@ mod overlay;
 use crate::{
     hotkey::AltGr,
     link::{Link, Shared, View},
-    updates::{Job, Outcome, Request},
+    updates::{Job, Outcome, Request, Verified},
 };
 use overlay::Editor;
 use std::{
@@ -66,6 +66,7 @@ struct App {
     history: Cell<[u32; 48]>,
     last: RefCell<View>,
     job: RefCell<Option<Job>>,
+    installing: RefCell<Option<(Verified, std::time::Instant, bool)>>,
     progress: Cell<usize>,
 }
 thread_local! {static APP:OnceCell<App>=const{OnceCell::new()};}
@@ -623,7 +624,9 @@ impl Canvas {
             },
             true,
         );
-        let progress = if a.job.borrow().is_some() {
+        let progress = if a.installing.borrow().is_some() {
+            "Restart…".to_string()
+        } else if a.job.borrow().is_some() {
             if a.progress.get() == 0 {
                 "Working…".to_string()
             } else {
@@ -1100,7 +1103,7 @@ impl Canvas {
         }
     }
 }
-const APK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/QuietWire.apk"));
+pub(crate) const APK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/QuietWire.apk"));
 
 unsafe fn save_apk(h: HWND) {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
@@ -1327,6 +1330,28 @@ impl App {
         InvalidateRect(window, null(), 0);
     }
     unsafe fn poll_job(&self, window: HWND) {
+        if let Some((file, start, muted)) = {
+            let mut state = self.installing.borrow_mut();
+            state.take()
+        } {
+            if self.shared.lock().unwrap().view.busy {
+                if start.elapsed().as_secs() < 15 {
+                    self.installing.replace(Some((file, start, muted)));
+                } else {
+                    self.notice(window,"Windows is still releasing the microphone. The update was not installed. Try again once disconnected.",false);
+                }
+                return;
+            }
+            match file.install(muted) {
+                Ok(()) => {
+                    DestroyWindow(window);
+                }
+                Err(e) => {
+                    self.notice(window, e, false);
+                }
+            }
+            return;
+        }
         let Some(result) = ({
             let job = self.job.borrow();
             let Some(job) = job.as_ref() else { return };
@@ -1345,29 +1370,24 @@ impl App {
             Err(message)=>{self.notice(window,message,false);}
             Ok(Outcome::Current)=>{self.notice(window,concat!("QuietWire ",env!("CARGO_PKG_VERSION")," is up to date.\n\nTo check the phone app, open QuietWire on Android and tap Check GitHub for updates."),false);}
             Ok(Outcome::Available(r))=>{
-                if self.notice(window,&format!("QuietWire {} is available.\n\nDownload and verify the {:.1} MB Windows update from GitHub? You’ll choose when to restart.",r.version,r.size as f64/1e6),true){
+                let transfer=r.transfer_size();
+                let info=if transfer<r.size {
+                    format!("Download {:.1} MB of changes from GitHub and reuse {:.1} MB already on this PC.",transfer as f64/1e6,(r.size-transfer) as f64/1e6)
+                }else{format!("Download the full {:.1} MB Windows app from GitHub.",r.size as f64/1e6)};
+                if self.notice(window,&format!("Update to QuietWire {} and restart?\n\n{info}\n\nAfter verification, QuietWire will end any active mic session and restart automatically. You’ll need to pair again.",r.version),true){
+                    self.start_job(window,Request::Download(r));
+                }
+            }
+            Ok(Outcome::RetryFull(r))=>{
+                if self.notice(window,&format!("Could not retrieve or verify the changed parts. Nothing was installed.\n\nDownload the full {:.1} MB update instead? After verification, QuietWire will disconnect and restart automatically.",r.size as f64/1e6),true){
                     self.start_job(window,Request::Download(r));
                 }
             }
             Ok(Outcome::Ready(file))=>{
-                if !self.notice(window,"Signature and file verified. Install and restart QuietWire now?\n\nThe current EXE will be saved as a .bak file. You will need to pair again.",true){return}
-                let muted={
-                    let mut link=self.shared.lock().unwrap();
-                    if link.view.live || !link.view.code.is_empty(){
-                        drop(link);
-                        self.notice(window,"Disconnect your phone session before installing. Check for updates again when ready.",false);
-                        return
-                    }
-                    link.disconnect();
-                    link.view.muted
-                };
-                match file.install(muted){
-                    Ok(restarted)=>{
-                        if !restarted{self.notice(window,"Installed. Open QuietWire again to finish restarting.",false);}
-                        PostMessageW(window,WM_CLOSE,0,0);
-                    }
-                    Err(e)=>{self.notice(window,e,false);}
-                }
+                let mut link=self.shared.lock().unwrap();
+                let muted=link.view.muted || link.view.locked;
+                link.disconnect();
+                self.installing.replace(Some((file,std::time::Instant::now(),muted)));
             }
             Ok(Outcome::PluginInstalled)=>{
                 self.notice(window,"DeepFilterNet3 was verified and installed. Choose Voice model → Strong to use it.",false);
@@ -1404,6 +1424,9 @@ impl App {
         v.busy && !v.live && v.code.is_empty()
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if self.installing.borrow().is_some() && !matches!(id, 7 | 8) {
+            return;
+        }
         if id == 21 || (self.editor.open() && !matches!(id, 7 | 8 | 1)) {
             self.edit_action(window, id);
             return;
@@ -1535,13 +1558,14 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let mem = CreateCompatibleDC(screen);
-        let k = 2;
-        let bmp = CreateCompatibleBitmap(screen, r.right * k, r.bottom * k);
-        let prev = SelectObject(mem, bmp);
-        let canvas = Canvas {
-            dc: mem,
-            dpi: self.dpi * k,
+        let (width, height, dpi) = if hwnd == self.overlay {
+            self.editor.surface()
+        } else {
+            (r.right * 2, r.bottom * 2, self.dpi * 2)
         };
+        let bmp = CreateCompatibleBitmap(screen, width, height);
+        let prev = SelectObject(mem, bmp);
+        let canvas = Canvas { dc: mem, dpi };
         let view = self.last.borrow();
         if hwnd == self.overlay {
             canvas.floating(&view, &self.editor)
@@ -1553,17 +1577,7 @@ impl App {
         SetStretchBltMode(screen, HALFTONE);
         SetBrushOrgEx(screen, 0, 0, null_mut());
         StretchBlt(
-            screen,
-            0,
-            0,
-            r.right,
-            r.bottom,
-            mem,
-            0,
-            0,
-            r.right * k,
-            r.bottom * k,
-            SRCCOPY,
+            screen, 0, 0, r.right, r.bottom, mem, 0, 0, width, height, SRCCOPY,
         );
         SelectObject(mem, prev);
         DeleteObject(bmp);
@@ -1609,7 +1623,7 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             }
             WM_APP => {
                 let waiting = a.shared.lock().unwrap().view.busy;
-                if !waiting {
+                if !waiting && a.installing.borrow().is_none() {
                     Link::toggle(&a.shared);
                 }
             }
@@ -1766,7 +1780,14 @@ pub unsafe fn run() {
     let restart = std::env::args_os().nth(1);
     let muted = restart.as_ref().is_some_and(|s| s == "--updated-muted");
     if muted || restart.as_ref().is_some_and(|s| s == "--updated") {
-        for _ in 0..100 {
+        if let Some(pid) = std::env::args_os()
+            .nth(2)
+            .and_then(|v| v.to_str()?.parse().ok())
+        {
+            crate::updates::wait_for_exit(pid);
+        }
+        // Older versions pass no parent PID. Wait for their window to disappear.
+        for _ in 0..200 {
             if FindWindowW(class, title).is_null() {
                 break;
             }
@@ -1857,6 +1878,7 @@ pub unsafe fn run() {
             history: Cell::new([0; 48]),
             last: RefCell::new(v),
             job: RefCell::default(),
+            installing: RefCell::default(),
             progress: Cell::new(0),
         });
     });

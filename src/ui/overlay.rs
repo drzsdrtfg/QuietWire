@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use windows_sys::Win32::UI::Controls::{Dialogs::*, EM_SETLIMITTEXT, EM_SETSEL};
 
 const EDIT: usize = 30;
-const FIELDS: [(i32, i32, i32, i32); 20] = [
+const FIELDS: [(i32, i32, i32, i32); 21] = [
     (383, 111, 88, 36),
     (471, 111, 88, 36),
     (559, 111, 88, 36),
@@ -25,7 +25,9 @@ const FIELDS: [(i32, i32, i32, i32); 20] = [
     (600, 556, 136, 40),
     (28, 15, 96, 39),
     (543, 14, 95, 40),
+    (382, 489, 354, 36),
 ];
+const GLYPH: usize = 50;
 const SIZE: usize = 37;
 const ALPHA: usize = 38;
 const MAP: usize = 43;
@@ -36,6 +38,7 @@ struct Style {
     mode: usize,
     visibility: usize,
     size: i32,
+    glyph: i32,
     opacity: i32,
     x: i32,
     y: i32,
@@ -49,6 +52,7 @@ impl Default for Style {
             mode: 0,
             visibility: 0,
             size: 100,
+            glyph: 100,
             opacity: 94,
             x: 1000,
             y: 30,
@@ -97,6 +101,11 @@ impl Style {
             mode: mode.clamp(0, 3) as usize,
             visibility: vis.clamp(0, 2) as usize,
             size: size.clamp(75, 175),
+            glyph: lines
+                .next()
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(100)
+                .clamp(50, 125),
             opacity: alpha.clamp(30, 100),
             x: x.clamp(0, 1000),
             y: y.clamp(0, 1000),
@@ -107,7 +116,7 @@ impl Style {
     }
     fn serialize(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {}\n{}\n{}",
+            "{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}",
             self.mode,
             self.visibility,
             self.size,
@@ -118,7 +127,8 @@ impl Style {
             self.colors[0],
             self.colors[1],
             self.labels[0].trim(),
-            self.labels[1].trim()
+            self.labels[1].trim(),
+            self.glyph
         )
     }
     fn visible(&self, enabled: bool, live: bool, muted: bool) -> bool {
@@ -128,6 +138,9 @@ impl Style {
                 2 => live && muted,
                 _ => true,
             }
+    }
+    fn symbol(&self) -> bool {
+        matches!(self.mode, 1 | 2)
     }
     fn dpi(&self, dpi: i32) -> i32 {
         (dpi * self.size + 50) / 100
@@ -264,16 +277,29 @@ impl Editor {
     pub(super) fn open(&self) -> bool {
         self.before.borrow().is_some()
     }
+    // Draw the whole badge at a fixed high resolution and resize the finished
+    // image to the actual overlay client rectangle, including the mic strokes.
+    pub(super) fn surface(&self) -> (i32, i32, i32) {
+        let s = self.style.borrow();
+        (s.width() * 4, s.height() * 4, 96 * 4)
+    }
     pub(super) fn hit(&self, x: i32, y: i32) -> usize {
-        FIELDS
+        if self.style.borrow().symbol() {
+            let (a, b, w, h) = FIELDS[GLYPH - EDIT];
+            if x >= a && x < a + w && y >= b && y < b + h {
+                return GLYPH;
+            }
+        }
+        FIELDS[..GLYPH - EDIT]
             .iter()
             .position(|&(a, b, w, h)| x >= a && x < a + w && y >= b && y < b + h)
             .map_or(NONE, |i| EDIT + i)
     }
     pub(super) fn drag(id: usize) -> bool {
-        matches!(id, SIZE | ALPHA | MAP)
+        matches!(id, SIZE | ALPHA | MAP | GLYPH)
     }
     unsafe fn fields(&self, show: bool) {
+        let show = show && !self.style.borrow().symbol();
         let labels = self.style.borrow().labels.clone();
         for (i, h) in self.inputs.iter().enumerate() {
             if show {
@@ -327,7 +353,15 @@ impl App {
                 *screens.get(s.monitor).unwrap_or(&screens[0])
             };
             let (x, y, w, h) = s.bounds(area, self.dpi);
-            SetWindowPos(self.overlay, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            SetWindowPos(
+                self.overlay,
+                HWND_TOPMOST,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOCOPYBITS,
+            );
             SetWindowRgn(
                 self.overlay,
                 CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h),
@@ -357,6 +391,9 @@ impl App {
         }
         if show {
             InvalidateRect(self.overlay, null(), 0);
+            if resize {
+                UpdateWindow(self.overlay);
+            }
         }
     }
     pub(super) unsafe fn edit_drag(&self, h: HWND, id: usize, l: LPARAM) {
@@ -373,6 +410,7 @@ impl App {
         };
         match id {
             SIZE => s.size = 75 + 5 * ((delta * 20 + 167) / 335),
+            GLYPH => s.glyph = 50 + 5 * ((delta * 15 + 167) / 335),
             ALPHA => s.opacity = 30 + 5 * ((delta * 14 + 167) / 335),
             MAP => {
                 s.x = snap((x - 53) * 1000 / 274);
@@ -393,7 +431,10 @@ impl App {
             e.fields(true);
         } else if e.open() {
             match id {
-                30..=33 => e.style.borrow_mut().mode = id - 30,
+                30..=33 => {
+                    e.style.borrow_mut().mode = id - 30;
+                    e.fields(true);
+                }
                 34..=36 => e.style.borrow_mut().visibility = id - 34,
                 39 | 40 => {
                     let index = id - 39;
@@ -483,22 +524,21 @@ impl App {
             VK_ESCAPE => self.edit_action(h, CANCEL),
             VK_RETURN | VK_SPACE => self.edit_action(h, if id == NONE { SAVE } else { id }),
             VK_TAB => {
-                let mut next = if id == NONE {
-                    EDIT
-                } else if GetKeyState(VK_SHIFT.into()) < 0 {
-                    if id <= EDIT {
-                        49
-                    } else {
-                        id - 1
-                    }
-                } else if id >= 49 {
-                    EDIT
+                let symbol = self.editor.style.borrow().symbol();
+                let fields: Vec<_> = (EDIT..=49)
+                    .filter(|i| !symbol || *i != 42)
+                    .map(|i| if symbol && i == 41 { GLYPH } else { i })
+                    .collect();
+                let step = if GetKeyState(VK_SHIFT.into()) < 0 {
+                    fields.len() - 1
                 } else {
-                    id + 1
+                    1
                 };
-                if next < EDIT {
-                    next = EDIT
-                }
+                let index = fields
+                    .iter()
+                    .position(|&i| i == id)
+                    .map_or(0, |i| (i + step) % fields.len());
+                let next = fields[index];
                 self.focus.set(next);
                 if matches!(next, 41 | 42) {
                     self.edit_action(h, next)
@@ -512,6 +552,7 @@ impl App {
                 let mut style = self.editor.style.borrow_mut();
                 match id {
                     SIZE => style.size = (style.size + sign * 5).clamp(75, 175),
+                    GLYPH => style.glyph = (style.glyph + sign * 5).clamp(50, 125),
                     ALPHA => style.opacity = (style.opacity + sign * 5).clamp(30, 100),
                     MAP => {
                         if matches!(k, VK_LEFT | VK_RIGHT) {
@@ -544,18 +585,29 @@ impl Canvas {
         };
         self.box_(0, 0, w, h, h / 2, fade(blend(background, tint, 29)));
         self.box_(1, 1, w - 2, h - 2, h / 2 - 1, fade(background));
-        if s.mode == 2 {
-            self.box_(5, 5, 10, 10, 5, fade(tint));
-            if muted {
-                self.line(&[(4, 4), (16, 16)], 2, fade(background));
+        if s.symbol() {
+            let icon = Canvas {
+                dc: self.dc,
+                dpi: (self.dpi * s.glyph + 50) / 100,
+            };
+            let mut origin = POINT::default();
+            let offset = self.px(h / 2) - icon.px(h / 2);
+            OffsetViewportOrgEx(self.dc, offset, offset, &mut origin);
+            if s.mode == 2 {
+                icon.box_(5, 5, 10, 10, 5, fade(tint));
+                if muted {
+                    icon.line(&[(4, 4), (16, 16)], 2, fade(background));
+                }
+            } else {
+                icon.mic_on(16, 16, fade(tint), muted, fade(background));
             }
+            SetViewportOrgEx(self.dc, origin.x, origin.y, null_mut());
             return;
         }
-        if s.mode <= 1 {
-            let x = if s.mode == 1 { 16 } else { 18 };
-            self.mic_on(x, 16, fade(tint), muted, fade(background));
+        if s.mode == 0 {
+            self.mic_on(18, 16, fade(tint), muted, fade(background));
         }
-        if s.mode != 1 {
+        {
             let left = if s.mode == 0 { 31 } else { 0 };
             self.label(
                 status,
@@ -581,12 +633,8 @@ impl Canvas {
             "Verify" => (AMBER, "Verify"),
             other => (DIM, other),
         };
-        let canvas = Canvas {
-            dc: self.dc,
-            dpi: s.dpi(self.dpi),
-        };
-        self.box_(0, 0, 400, 80, 0, contrast(tint));
-        canvas.badge(&s, tint, label, muted || !v.live || v.phone_muted, false);
+        self.box_(0, 0, s.width(), s.height(), 0, contrast(tint));
+        self.badge(&s, tint, label, muted || !v.live || v.phone_muted, false);
     }
     pub(super) unsafe fn editor_page(&self, a: &App) {
         let e = &a.editor;
@@ -714,8 +762,16 @@ impl Canvas {
         }
         let x = 53 + (s.x * 274 + 500) / 1000;
         let y = 345 + (s.y * 125 + 500) / 1000;
-        self.box_(x - 13, y - 8, 26, 16, 8, MINT);
-        self.box_(x - 6, y - 2, 12, 4, 2, BG);
+        let r = (s.size * 7 + 50) / 100;
+        let half = if s.symbol() { r } else { (r * 3 / 2).min(16) };
+        self.box_(x - half, y - r, 2 * half, 2 * r, r, MINT);
+        let inset = if s.symbol() {
+            (r * s.glyph / 200).max(2)
+        } else {
+            half / 2
+        };
+        let ry = if s.symbol() { inset } else { (r / 3).max(2) };
+        self.box_(x - inset, y - ry, inset * 2, ry * 2, ry, BG);
         self.label(
             "Drag the marker to place your overlay.",
             30,
@@ -730,10 +786,17 @@ impl Canvas {
         for (y, title) in [
             (77, "Style"),
             (158, "Show when"),
-            (237, "Size"),
+            (237, "Overlay size"),
             (302, "Opacity"),
             (377, "Status colors"),
-            (456, "Custom labels"),
+            (
+                456,
+                match s.mode {
+                    1 => "Icon size",
+                    2 => "Dot size",
+                    _ => "Custom labels",
+                },
+            ),
         ] {
             self.label(title, 383, y, 317, 31, 16, true, TEXT, false);
         }
@@ -772,7 +835,11 @@ impl Canvas {
         for (y, value, pos, id) in [
             (288, s.size, s.size - 75, SIZE),
             (353, s.opacity, (s.opacity - 30) * 100 / 70, ALPHA),
+            (507, s.glyph, (s.glyph - 50) * 100 / 75, GLYPH),
         ] {
+            if id == GLYPH && !s.symbol() {
+                continue;
+            }
             self.label(
                 &format!("{value}%"),
                 658,
@@ -794,6 +861,9 @@ impl Canvas {
             self.box_(x + 13, 422, 19, 19, 10, s.colors[i]);
             self.label(label, x + 41, 412, 86, 39, 14, true, TEXT, false);
             self.line(&[(x + 146, 427), (x + 150, 431), (x + 146, 435)], 2, DIM);
+            if s.symbol() {
+                continue;
+            }
             self.box_(
                 x,
                 489,
@@ -878,6 +948,8 @@ mod tests {
     #[test]
     fn settings_round_trip_and_clamping() {
         let mut s = Style::parse("1 2 110 55 210 985 1 12456789 2256\nON AIR\nSilent");
+        assert_eq!(s.glyph, 100);
+        s.glyph = 120;
         assert_eq!(Style::parse(&s.serialize()), s);
         assert_eq!(s.labels[1], "Silent");
         assert_eq!(s.width(), 32);
@@ -888,6 +960,89 @@ mod tests {
         );
         assert_eq!(s.labels, ["Live", "Muted"]);
         assert_eq!(Style::parse("missing"), Style::default());
+    }
+    // Measure the colored symbol inside the resized window, not just its frame.
+    unsafe fn symbol_height(s: &Style, muted: bool, dpi: i32) -> i32 {
+        let surface = || {
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: 40,
+                    biWidth: 128,
+                    biHeight: -128,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bits.is_null());
+            let prev = SelectObject(dc, bmp);
+            (dc, bmp, prev, bits.cast::<u32>())
+        };
+        let a = surface();
+        let b = surface();
+        let (_, _, w, h) = s.bounds(RECT::default(), dpi);
+        let canvas = Canvas { dc: a.0, dpi: 384 };
+        canvas.badge(s, MINT, "", muted, false);
+        SetStretchBltMode(b.0, HALFTONE);
+        SetBrushOrgEx(b.0, 0, 0, null_mut());
+        assert_ne!(
+            StretchBlt(
+                b.0,
+                0,
+                0,
+                w,
+                h,
+                a.0,
+                0,
+                0,
+                s.width() * 4,
+                s.height() * 4,
+                SRCCOPY
+            ),
+            0
+        );
+        GdiFlush();
+        let pixels = std::slice::from_raw_parts(b.3, 128 * 128);
+        let rows = (0..h)
+            .filter(|&y| (0..w).any(|x| (pixels[(y * 128 + x) as usize] >> 8) & 255 > 112))
+            .count();
+        for (dc, bmp, prev, _) in [a, b] {
+            SelectObject(dc, prev);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        rows as i32
+    }
+    #[test]
+    fn icon_and_dot_change_size_on_screen() {
+        for mode in [1, 2] {
+            for muted in [false, true] {
+                for dpi in [96, 144, 192] {
+                    let height = |size, glyph| unsafe {
+                        symbol_height(
+                            &Style {
+                                mode,
+                                size,
+                                glyph,
+                                ..Style::default()
+                            },
+                            muted,
+                            dpi,
+                        )
+                    };
+                    let (small, normal, large) =
+                        (height(75, 100), height(100, 100), height(175, 100));
+                    assert!(small > 0 && small < normal && normal < large);
+                    assert!(height(100, 50) < normal && normal < height(100, 125));
+                    println!("mode {mode}, muted {muted}, DPI {dpi}: {small}/{normal}/{large} px");
+                }
+            }
+        }
     }
 }
 
@@ -977,6 +1132,7 @@ mod previews {
             history: Cell::new([9000; 48]),
             last: RefCell::new(v.clone()),
             job: RefCell::default(),
+            installing: RefCell::default(),
             progress: Cell::new(0),
         };
         unsafe {
@@ -992,7 +1148,8 @@ mod previews {
             app.editor.style.replace(Style {
                 mode: 1,
                 visibility: 2,
-                size: 175,
+                size: 145,
+                glyph: 115,
                 opacity: 80,
                 ..Style::default()
             });

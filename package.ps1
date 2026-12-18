@@ -36,7 +36,7 @@ foreach ($asset in @(
 $items='dist\QuietWire.exe','dist\QuietWire.apk','dist\ThirdParty.txt'
 if ($SignUpdate) {
     & .\Sign-Update.ps1
-    $items+='dist\QuietWire.qwu'
+    $items+='dist\QuietWire.qwu','dist\QuietWire.qwi'
 }
 Get-FileHash -LiteralPath $items -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt -Encoding ASCII
 Get-Content dist\SHA256SUMS.txt

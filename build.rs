@@ -3,6 +3,17 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    for path in [
+        ".build/studio/dpdfnet2_48khz_hr.onnx",
+        ".build/studio/onnxruntime-win-x64-1.32.0/lib/onnxruntime.dll",
+        ".build/studio/StudioNotices.txt",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+        assert!(
+            std::path::Path::new(path).is_file(),
+            "Missing {path}. Run Get-ModelAssets.ps1 in PowerShell before building QuietWire."
+        );
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // build.ps1 signs the Android app first. A Rust-only build can still run
     // with no Android SDK, but it will not offer offline APK export.

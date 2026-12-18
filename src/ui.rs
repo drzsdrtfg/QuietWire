@@ -527,8 +527,18 @@ impl Canvas {
         self.box_(0, 0, W, H, 0, BG);
         self.wave(27, 34, MINT);
         self.label("QuietWire", 65, 12, 128, 41, 23, true, TEXT, false);
-        self.box_(190, 21, 61, 24, 9, 0x222b21);
-        self.label("v1.3", 190, 20, 61, 25, 13, true, MINT, true);
+        self.box_(190, 21, 73, 24, 9, 0x222b21);
+        self.label(
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            190,
+            20,
+            73,
+            25,
+            13,
+            true,
+            MINT,
+            true,
+        );
         let diagnostics = if v.live {
             format!(
                 "{:02}:{:02}   ·   {} lost   ·   {} resets",
@@ -733,7 +743,7 @@ impl Canvas {
             (
                 18,
                 316,
-                "Studio tone",
+                "Voice tone",
                 if v.settings.tone == 0 {
                     "No tone shaping"
                 } else {
@@ -1092,7 +1102,6 @@ impl App {
         for (i, name) in items.iter().enumerate() {
             let item = match (model, i) {
                 (true, 2) if !crate::strong::installed() => "Strong    ·    Plugin required",
-                (true, 3) if !cfg!(feature = "studio") => "Studio    ·    Get Studio edition…",
                 _ => name,
             };
             menu_item(menu, i + 1, item, current == i as u8);
@@ -1116,14 +1125,8 @@ impl App {
             return;
         }
         let value = (id - 1) as u8;
-        if model && value == 3 && !cfg!(feature = "studio") {
-            if MessageBoxW(window,w!("The Studio edition includes the 48 kHz DPDFNet2 speech model and runs offline. Close this app before opening QuietWire-Studio.exe.\n\nOpen the GitHub release page?"),w!("Get QuietWire Studio"),MB_YESNO)==IDYES{
-                windows_sys::Win32::UI::Shell::ShellExecuteW(window,w!("open"),w!("https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.3.0"),null(),null(),SW_SHOWNORMAL);
-            }
-            return;
-        }
         if model && value == 2 && !crate::strong::installed() {
-            MessageBoxW(window,w!("Strong requires the optional DeepFilterNet3 plugin. Run Get-Strong.ps1 from the Windows ZIP to install it."),w!("Optional model"),MB_OK);
+            MessageBoxW(window,w!("Strong needs the optional DeepFilterNet3 plugin. See Get-Strong.ps1 in the QuietWire GitHub repository. Studio and Light are built in."),w!("Optional model"),MB_OK);
             return;
         }
         let mut link = self.shared.lock().unwrap();
@@ -1271,7 +1274,7 @@ impl App {
         if id == 0 {
             Link::toggle(&self.shared);
         } else if id == 6 {
-            MessageBoxW(window,w!("1. Scan the QR code to install or update QuietWire. For offline setup, click Save APK and copy it to the phone in File transfer mode.\n\n2. Open QuietWire on Android. Tap Choose MIDI & pair or tap the USB notification and select MIDI. Return to QuietWire. Leave USB debugging off.\n\n3. Tap Pair with PC if prompted. Allow microphone access. Confirm only if the codes match.\n\n4. Use CABLE Output in your calling app. To hear yourself, select your headphones under Listen to myself. Start at low volume.\n\nFor a louder voice, turn on Auto level. Start at −16 dB and move right to raise the speech target. Peak guard limits loud sounds. Use headphones at low volume.\n\nChoppy audio? Select Stable. For missing USB frames, try Protected on Android before pairing. Click Audio diagnostics for details."),w!("QuietWire 1.3  ·  Setup"),MB_OK);
+            MessageBoxW(window,w!("1. Scan the QR code to install or update QuietWire. For offline setup, click Save APK and copy it to the phone in File transfer mode.\n\n2. Open QuietWire on Android. Tap Choose MIDI & pair or tap the USB notification and select MIDI. Return to QuietWire. Leave USB debugging off.\n\n3. Tap Pair with PC if prompted. Allow microphone access. Confirm only if the codes match.\n\n4. Use CABLE Output in your calling app. To hear yourself, select your headphones under Listen to myself. Start at low volume.\n\nFor a louder voice, turn on Auto level. Start at −16 dB and move right to raise the speech target. Peak guard limits loud sounds. Use headphones at low volume.\n\nChoppy audio? Select Stable. For missing USB frames, try Protected on Android before pairing. Click Audio diagnostics for details."),w!("QuietWire  ·  Setup"),MB_OK);
         } else {
             let mut link = self.shared.lock().unwrap();
             let v = &mut link.view;

@@ -14,4 +14,4 @@ Write-Host 'Downloading the DeepFilterNet3 plugin from its upstream GitHub relea
 & "$env:SystemRoot\System32\curl.exe" --proto '=https' --proto-redir '=https' --location --fail --retry 2 -o $temp $uri
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash $temp).Hash -ne $sha256) {throw 'Plugin verification failed. No plugin installed.'}
 Move-Item -LiteralPath $temp -Destination $file
-Write-Host 'Verified. Click Noise suppression in QuietWire until it reads Strong.'
+Write-Host 'Verified. Select Voice model > Strong in QuietWire.'

@@ -36,7 +36,7 @@ impl Settings {
             overlay: parts.next() != Some("0"),
             noise: match parts.next() {
                 Some("0") => 0,
-                Some("3") | None if cfg!(feature = "studio") => 3,
+                Some("3") | None => 3,
                 Some("2") if crate::strong::installed() => 2,
                 _ => 1,
             },
@@ -50,10 +50,7 @@ impl Settings {
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(0)
                 .min(2),
-            auto: parts
-                .next()
-                .map(|n| n == "1")
-                .unwrap_or(cfg!(feature = "studio")),
+            auto: parts.next().is_none_or(|n| n == "1"),
             target: parts
                 .next()
                 .and_then(|v| v.parse().ok())
@@ -62,7 +59,7 @@ impl Settings {
             tone: parts
                 .next()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(u8::from(cfg!(feature = "studio")))
+                .unwrap_or(1)
                 .min(3),
         }
     }

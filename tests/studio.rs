@@ -1,4 +1,3 @@
-#![cfg(feature = "studio")]
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},

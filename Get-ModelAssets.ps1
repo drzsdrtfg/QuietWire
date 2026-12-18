@@ -1,4 +1,4 @@
-# Build-time assets only. The finished Studio EXE works offline.
+# Build-time assets only. QuietWire.exe works offline.
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $assets=Join-Path $PSScriptRoot '.build\studio'

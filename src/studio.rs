@@ -1,4 +1,4 @@
-//! Ceva DPDFNet2 HR. Only runs inside the opt-in, local Studio worker.
+//! Ceva DPDFNet2 HR runs locally while the Studio voice model is selected.
 //! The pinned model has fixed shapes. The runtime never sees a path to a model.
 use ort_sys::*;
 use ring::digest::{digest, SHA256};

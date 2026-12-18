@@ -26,10 +26,10 @@ impl Drop for Com {
     }
 }
 
-unsafe fn device(flow: EDataFlow) -> Result<Option<IMMDevice>> {
+unsafe fn devices_for(flow: EDataFlow) -> Result<Vec<IMMDevice>> {
     let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let devices = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
-    let mut fallback = None;
+    let mut matches = Vec::new();
     for i in 0..devices.GetCount()? {
         let dev = devices.Item(i)?;
         let Ok(props) = dev.OpenPropertyStore(STGM_READ) else {
@@ -51,13 +51,13 @@ unsafe fn device(flow: EDataFlow) -> Result<Option<IMMDevice>> {
         if interface != "VB-Audio Virtual Cable" {
             continue;
         }
-        if name.contains("16 Ch") {
-            fallback = Some(dev)
+        if name.to_ascii_lowercase().contains("16") {
+            matches.push(dev)
         } else {
-            return Ok(Some(dev));
+            matches.insert(0, dev)
         }
     }
-    Ok(fallback)
+    Ok(matches)
 }
 
 pub struct Cable {
@@ -81,12 +81,24 @@ fn format() -> WAVEFORMATEX {
 impl Cable {
     pub fn open() -> Result<Option<Self>> {
         unsafe {
-            let Some(dev) = device(eRender)? else {
-                return Ok(None);
-            };
-            if device(eCapture)?.is_none() {
+            if devices_for(eCapture)?.is_empty() {
                 return Ok(None);
             }
+            let mut last = None;
+            for dev in devices_for(eRender)? {
+                match Self::open_device(dev) {
+                    Ok(cable) => return Ok(Some(cable)),
+                    Err(err) => last = Some(err),
+                }
+            }
+            if let Some(err) = last {
+                return Err(err);
+            }
+            Ok(None)
+        }
+    }
+    fn open_device(dev: IMMDevice) -> Result<Self> {
+        unsafe {
             let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -98,13 +110,13 @@ impl Cable {
             )?;
             let size = client.GetBufferSize()?;
             let renderer = client.GetService()?;
-            Ok(Some(Self {
+            Ok(Self {
                 renderer,
                 client,
                 size,
                 started: false,
                 primed: false,
-            }))
+            })
         }
     }
     pub fn mute(&mut self) -> Result<()> {
@@ -122,7 +134,7 @@ impl Cable {
         assert_eq!(pcm.len(), SAMPLES * 2);
         unsafe {
             let pad = self.client.GetCurrentPadding()?;
-            if self.size - pad < SAMPLES as u32 || pad > 5 * SAMPLES as u32 {
+            if self.size.saturating_sub(pad) < SAMPLES as u32 || pad > 5 * SAMPLES as u32 {
                 return Ok(());
             }
             let dst = self.renderer.GetBuffer(SAMPLES as u32)?;

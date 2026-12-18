@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-& .\Get-Tools.ps1 -Android
+& .\Get-Tools.ps1
 & .\build-android.ps1
 $previous = $env:RUSTFLAGS
 try {

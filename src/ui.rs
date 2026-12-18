@@ -196,7 +196,7 @@ impl Canvas {
         self.box_(0, 0, 144, 42, 0, TRANSPARENT_KEY);
         self.box_(1, 1, 142, 40, 20, c);
         self.box_(2, 2, 140, 38, 19, BG);
-        self.mic(24, 22, c, v.muted);
+        self.mic(24, 22, c, v.muted || v.locked);
         self.label(
             &format!("Mic  ·  {}", v.status()),
             40,
@@ -232,9 +232,86 @@ impl Canvas {
             self.line(&[(x - 9, y - 9), (x + 9, y + 8)], 2, c);
         }
     }
+    unsafe fn setup(&self, v: &View) {
+        self.box_(24, 75, 336, 382, 22, 0x353c32);
+        self.box_(25, 76, 334, 380, 21, 0x191e1b);
+        self.label(
+            "Get QuietWire on Android",
+            34,
+            87,
+            316,
+            37,
+            20,
+            true,
+            TEXT,
+            true,
+        );
+        self.label(
+            "Scan to install or update the APK",
+            34,
+            123,
+            316,
+            24,
+            14,
+            false,
+            0xb7bdb9,
+            true,
+        );
+        self.box_(99, 158, 186, 186, 13, 0xffffff);
+        // Precomputed 37 x 37 QR for the exact APK release on GitHub.
+        let brush = CreateSolidBrush(rgb(0x0d100e));
+        for (row, line) in include_str!("apk.qr").lines().enumerate() {
+            for (col, dark) in line.bytes().enumerate() {
+                if dark == b'1' {
+                    FillRect(
+                        self.dc,
+                        &self.rect(118 + col as i32 * 4, 177 + row as i32 * 4, 4, 4),
+                        brush,
+                    );
+                }
+            }
+        }
+        DeleteObject(brush);
+        let ready = v.midi;
+        self.box_(53, 365, 278, 1, 0, 0x343b35);
+        self.label(
+            if ready {
+                "USB MIDI connected"
+            } else {
+                "Waiting for USB MIDI"
+            },
+            36,
+            374,
+            312,
+            29,
+            17,
+            true,
+            if ready { MINT } else { TEXT },
+            true,
+        );
+        let (one, two) = if ready {
+            (
+                "On the phone, tap Pair with PC.",
+                "Check the code on both screens.",
+            )
+        } else if v.info == crate::usb::MISSING || v.info.starts_with("Starting") {
+            (
+                "Plug in the phone. Tap its USB",
+                "notification and choose MIDI.",
+            )
+        } else {
+            (v.info, "Open Setup guide for help.")
+        };
+        self.label(one, 30, 404, 324, 20, 14, false, DIM, true);
+        self.label(two, 30, 424, 324, 20, 14, false, DIM, true);
+    }
     unsafe fn hero(&self, a: &App, v: &View) {
+        if v.busy && !v.live && v.code.is_empty() {
+            self.setup(v);
+            return;
+        }
         let hover = a.hover.get();
-        let muted = v.muted;
+        let muted = v.muted || v.locked;
         let tint = if muted { RED } else { MINT };
         let base = if muted { 0x221b1d } else { 0x191e1b };
         self.box_(
@@ -333,7 +410,9 @@ impl Canvas {
         let title = if !v.code.is_empty() {
             &v.code
         } else if v.live {
-            if v.muted {
+            if v.locked {
+                "Phone muted"
+            } else if v.muted {
                 "Mic muted"
             } else if v.phone_muted {
                 "Resuming…"
@@ -425,7 +504,18 @@ impl Canvas {
         let hover = a.hover.get();
         self.box_(0, 0, W, H, 0, BG);
         self.wave(27, 34, MINT);
-        self.label("QuietWire", 65, 12, 230, 41, 23, true, TEXT, false);
+        self.label("QuietWire", 65, 12, 128, 41, 23, true, TEXT, false);
+        self.box_(190, 21, 61, 24, 9, 0x222b21);
+        self.label("v1.1", 190, 20, 61, 25, 13, true, MINT, true);
+        if v.live {
+            let time = format!(
+                "{:02}:{:02}   ·   {} lost",
+                v.seconds / 60,
+                v.seconds % 60,
+                v.dropped
+            );
+            self.label(&time, 270, 12, 220, 41, 14, false, DIM, true);
+        }
         self.label(
             "Setup guide",
             517,
@@ -538,8 +628,16 @@ impl Canvas {
             (
                 1,
                 416,
-                if v.muted { "Unmute mic" } else { "Mute mic" },
-                if v.busy && !a.hot.borrow().active {
+                if v.locked {
+                    "Phone mute active"
+                } else if v.muted {
+                    "Unmute mic"
+                } else {
+                    "Mute mic"
+                },
+                if v.locked {
+                    "Release on your phone"
+                } else if v.live && !a.hot.borrow().active {
                     "Shortcut unavailable"
                 } else {
                     "Tap right Alt when connected"
@@ -548,7 +646,7 @@ impl Canvas {
         ] {
             let col = if hover == id {
                 MINT
-            } else if id == 1 && v.muted {
+            } else if id == 1 && (v.muted || v.locked) {
                 RED
             } else {
                 TEXT
@@ -565,7 +663,12 @@ impl Canvas {
                 self.box_(403, y - 2, 16, 12, 3, BG);
                 self.box_(405, y, 13, 10, 2, DIM);
             } else {
-                self.mic(406, y, if v.muted { RED } else { DIM }, v.muted);
+                self.mic(
+                    406,
+                    y,
+                    if v.muted || v.locked { RED } else { DIM },
+                    v.muted || v.locked,
+                );
             }
             self.label(title, 435, y - 25, 244, 26, 16, true, col, false);
             self.label(sub, 435, y + 1, 245, 23, 14, false, DIM, false);
@@ -614,8 +717,10 @@ impl Canvas {
         self.label(
             if v.cable {
                 "Windows input     /     CABLE Output"
+            } else if v.cable_busy {
+                "VB-CABLE unavailable     /     Close other audio apps"
             } else {
-                "No VB-CABLE     /     Meter only"
+                "Meter only     /     Get VB-CABLE from vb-audio.com  ↗"
             },
             47,
             481,
@@ -627,7 +732,15 @@ impl Canvas {
             false,
         );
         self.label(
-            "USB     /     48 kHz     /     Mono",
+            if v.live {
+                if v.lossless {
+                    "Lossless   /   48 kHz"
+                } else {
+                    "Voice   /   48 kHz"
+                }
+            } else {
+                "USB MIDI   /   No debugging"
+            },
             545,
             481,
             196,
@@ -643,11 +756,11 @@ impl Canvas {
     }
 }
 fn color(v: &View) -> u32 {
-    if v.live && v.muted {
+    if v.live && (v.muted || v.locked) {
         RED
     } else if v.live && !v.phone_muted && v.cable {
         MINT
-    } else if v.busy {
+    } else if v.busy && v.midi {
         AMBER
     } else {
         DIM
@@ -657,12 +770,38 @@ impl App {
     fn hit(&self, l: LPARAM) -> usize {
         let px = (l as i16 as i32) * 96 / self.dpi;
         let py = ((l >> 16) as i16 as i32) * 96 / self.dpi;
+        if (25..405).contains(&px)
+            && (481..521).contains(&py)
+            && !self.last.borrow().cable
+            && !self.last.borrow().cable_busy
+        {
+            return 11;
+        }
+        if self.last.borrow().busy
+            && !self.last.borrow().live
+            && self.last.borrow().code.is_empty()
+            && px < 360
+            && py >= 70
+        {
+            return NONE;
+        }
         TARGETS
             .iter()
             .position(|&(x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
             .unwrap_or(NONE)
     }
     unsafe fn act(&self, id: usize, window: HWND) {
+        if id == 11 {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                window,
+                w!("open"),
+                w!("https://vb-audio.com/Cable/"),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            return;
+        }
         if id == 7 {
             ShowWindow(window, SW_MINIMIZE);
             return;
@@ -675,29 +814,15 @@ impl App {
         if id == 0 {
             Link::toggle(&self.shared);
         } else if id == 6 {
-            if let Some(dir) = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|p| p.to_owned()))
-            {
-                let path = dir.join("Setup.txt");
-                if path.exists() {
-                    let _ = std::process::Command::new(r"C:\Windows\System32\notepad.exe")
-                        .arg(path)
-                        .spawn();
-                } else {
-                    MessageBoxW(
-                        window,
-                        w!("See Setup.txt in the QuietWire release."),
-                        w!("QuietWire"),
-                        MB_OK,
-                    );
-                }
-            }
+            MessageBoxW(window,w!("1. Scan the QR code with your phone camera. Install QuietWire 1.1 or update the older app.\n\n2. Plug in a data cable. On the phone, open Settings → Connected devices → USB and choose MIDI. Leave USB debugging off.\n\n3. Open QuietWire on Android and tap Pair with PC. Allow the microphone, compare both codes and confirm on the phone.\n\n4. Select CABLE Output as the microphone in your voice app. Keep your normal speakers as the playback device.\n\nIf Windows reports no cable, install VB-CABLE from vb-audio.com/Cable and restart. Close other MIDI apps if the port is busy. Press Escape to stop waiting."),w!("QuietWire 1.1  ·  Setup"),MB_OK);
         } else {
             let mut link = self.shared.lock().unwrap();
             let v = &mut link.view;
             match id {
                 1 => {
+                    if v.locked {
+                        return;
+                    }
                     v.muted = !v.muted;
                     v.peak = 0;
                 }
@@ -739,7 +864,7 @@ impl App {
         if *last == v {
             return;
         }
-        self.hot.borrow_mut().register(window, v.busy);
+        self.hot.borrow_mut().register(window, v.live);
         let mut history = self.history.get();
         if v.live && !v.muted {
             history.rotate_left(1);
@@ -810,9 +935,18 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             return true;
         }
         if h == a.overlay {
+            if msg == WM_CLOSE {
+                return true;
+            }
             return false;
         }
         match msg {
+            WM_APP => {
+                let waiting = a.shared.lock().unwrap().view.busy;
+                if !waiting {
+                    Link::toggle(&a.shared);
+                }
+            }
             WM_TIMER => a.update(h),
             WM_INPUT => {
                 let toggle = a.hot.borrow_mut().input(l as _);
@@ -924,12 +1058,13 @@ pub unsafe fn run() {
     let dpi = GetDpiForSystem() as i32;
     let px = |n| scale(n, dpi);
     let instance = GetModuleHandleW(null());
-    let class = w!("QuietWireNative");
+    let class = w!("QuietWireUsbMidi");
     let title = w!("QuietWire");
     let previous = FindWindowW(class, title);
     if !previous.is_null() {
         ShowWindow(previous, SW_RESTORE);
         SetForegroundWindow(previous);
+        PostMessageW(previous, WM_APP, 0, 0);
         return;
     }
     let wc = WNDCLASSW {
@@ -993,6 +1128,7 @@ pub unsafe fn run() {
     );
     SetLayeredWindowAttributes(overlay, TRANSPARENT_KEY, 245, LWA_ALPHA | LWA_COLORKEY);
     let shared = Link::create();
+    Link::toggle(&shared);
     let v = shared.lock().unwrap().view.clone();
     let show = v.settings.overlay;
     APP.with(|app| {

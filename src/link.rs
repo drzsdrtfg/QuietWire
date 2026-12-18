@@ -1,12 +1,11 @@
 use crate::{
     audio::{Cable, Com},
     dsp::Voice,
-    protocol::{Session, PACKET},
+    framing::{Channel, AUDIO as VOICE, HELLO},
+    protocol::Session,
     usb::Bridge,
 };
 use std::{
-    io::Read,
-    net::{Shutdown, TcpStream},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -33,7 +32,7 @@ impl Settings {
             overlay: parts.next() != Some("0"),
             noise: match parts.next() {
                 Some("0") => 0,
-                Some("2") => 2,
+                Some("2") if crate::strong::installed() => 2,
                 _ => 1,
             },
             gain: parts
@@ -57,31 +56,43 @@ impl Settings {
 pub struct View {
     pub settings: Settings,
     pub busy: bool,
+    pub midi: bool,
     pub cable: bool,
+    pub cable_busy: bool,
     pub live: bool,
     pub muted: bool,
     pub phone_muted: bool,
+    pub locked: bool,
+    pub lossless: bool,
+    pub seconds: u64,
+    pub dropped: u32,
     pub info: &'static str,
     pub code: String,
     pub peak: u32,
 }
 impl View {
-    pub fn new(cable: bool) -> Self {
+    pub fn new() -> Self {
         Self {
             settings: Settings::load(),
             busy: false,
-            cable,
+            midi: false,
+            cable: false,
+            cable_busy: false,
             live: false,
             muted: false,
             phone_muted: false,
-            info: "Tap Prepare USB on your phone, then connect.",
+            locked: false,
+            lossless: false,
+            seconds: 0,
+            dropped: 0,
+            info: "Starting the USB connection…",
             code: String::new(),
             peak: 0,
         }
     }
     pub fn status(&self) -> &'static str {
         if self.live {
-            if self.muted {
+            if self.muted || self.locked {
                 "Muted"
             } else if self.phone_muted {
                 "Resuming"
@@ -93,7 +104,11 @@ impl View {
         } else if !self.code.is_empty() {
             "Verify"
         } else if self.busy {
-            "Pairing"
+            if self.midi {
+                "Pairing"
+            } else {
+                "Offline"
+            }
         } else {
             "Offline"
         }
@@ -102,23 +117,17 @@ impl View {
 pub struct Link {
     pub view: View,
     stop: bool,
-    socket: Option<TcpStream>,
 }
 pub type Shared = Arc<Mutex<Link>>;
 impl Link {
     pub fn create() -> Shared {
-        let cable = Com::init().is_ok_and(|_com| matches!(Cable::open(), Ok(Some(_))));
         Arc::new(Mutex::new(Self {
-            view: View::new(cable),
+            view: View::new(),
             stop: false,
-            socket: None,
         }))
     }
     pub fn disconnect(&mut self) {
         self.stop = true;
-        if let Some(sock) = self.socket.take() {
-            let _ = sock.shutdown(Shutdown::Both);
-        }
     }
     pub fn toggle(shared: &Shared) {
         let mut link = shared.lock().unwrap();
@@ -128,12 +137,16 @@ impl Link {
         }
         link.stop = false;
         link.view.busy = true;
+        link.view.dropped = 0;
+        link.view.seconds = 0;
+        link.view.lossless = false;
         link.view.info = "Starting the USB connection…";
         let shared = shared.clone();
         thread::spawn(move || {
             let result = run(&shared);
             let mut link = shared.lock().unwrap();
-            link.socket = None;
+            link.view.midi = false;
+            link.view.locked = false;
             link.view.busy = false;
             link.view.live = false;
             link.view.phone_muted = false;
@@ -148,49 +161,89 @@ impl Link {
     }
 }
 const AUDIO: &str = "Cannot open VB-CABLE. Check Windows sound settings.";
-const LOST: &str = "Phone disconnected. Tap Prepare USB to retry.";
+const LOST: &str = "USB disconnected. Check MIDI and tap Pair with PC.";
+fn connect_cable(shared: &Shared) -> Option<Cable> {
+    let result = Cable::open();
+    let mut link = shared.lock().unwrap();
+    link.view.cable_busy = result.is_err();
+    let cable = result.ok().flatten();
+    link.view.cable = cable.is_some();
+    cable
+}
 fn run(shared: &Shared) -> Result<(), &'static str> {
     let _com = Com::init().map_err(|_| AUDIO)?;
-    let mut cable = Cable::open().map_err(|_| AUDIO)?;
-    shared.lock().unwrap().view.cable = cable.is_some();
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.join("adb")))
-        .ok_or("Missing app folder.")?;
-    let mut bridge = Bridge::start(&dir)?;
-    let start = Instant::now();
-    let mut stream = loop {
+    let mut missing = connect_cable(shared).is_none();
+    let mut checked_audio = Instant::now();
+    let mut port: Option<Bridge> = None;
+    let mut checked = Instant::now();
+    let (mut bridge, hello) = loop {
         if shared.lock().unwrap().stop {
             return Ok(());
         }
-        if !bridge.alive() {
-            return Err("USB helper stopped. Close other ADB tools and retry.");
+        if missing && checked_audio.elapsed() >= Duration::from_secs(3) {
+            missing = connect_cable(shared).is_none();
+            checked_audio = Instant::now();
         }
-        match bridge.connect() {
-            Ok(sock) => break sock,
-            Err(info) => {
-                if start.elapsed().as_secs() > 90 {
-                    return Err("Timed out. Check the USB cable and retry.");
+
+        if let Some(dev) = port.as_mut() {
+            if checked.elapsed().as_secs() >= 2 {
+                checked = Instant::now();
+                if !dev.present() {
+                    port = None;
+                    continue;
                 }
-                if start.elapsed().as_millis() > 600 {
-                    shared.lock().unwrap().view.info = info;
+            }
+            if let Some(m) = dev.next(Duration::from_millis(100))? {
+                if m.kind == HELLO && m.body.len() == 36 && m.body.starts_with(b"QW02") {
+                    break (port.take().unwrap(), m.body);
                 }
-                thread::sleep(Duration::from_millis(450));
+            }
+        } else {
+            match Bridge::open() {
+                Ok(dev) => {
+                    port = Some(dev);
+                    let mut link = shared.lock().unwrap();
+                    link.view.midi = true;
+                    link.view.info = "USB MIDI ready. Tap Pair with PC on the phone.";
+                }
+                Err(info) => {
+                    {
+                        let mut link = shared.lock().unwrap();
+                        link.view.midi = false;
+                        link.view.info = info;
+                    }
+                    thread::sleep(Duration::from_millis(750));
+                }
             }
         }
     };
-    shared.lock().unwrap().socket = Some(stream.try_clone().map_err(|_| LOST)?);
-    let mut session = Session::pair(&mut stream)?;
+    let mut session = Session::pair(&mut bridge, &hello)?;
+    let mut cable = connect_cable(shared);
     {
         let mut link = shared.lock().unwrap();
         link.view.code = session.code.clone();
-        link.view.info = "If both codes match, start the mic on your phone.";
+        link.view.info = "Confirm on your phone only if both codes match.";
     }
-    let mut packet = [0u8; PACKET];
+    let result = stream(shared, &mut cable, &mut bridge, &mut session);
+    let _ = session.command(&mut bridge, 2);
+    result
+}
+
+fn stream(
+    shared: &Shared,
+    cable: &mut Option<Cable>,
+    bridge: &mut impl Channel,
+    session: &mut Session,
+) -> Result<(), &'static str> {
     let mut voice = Voice::default();
     let mut strong = None;
     let mut last = None;
     let mut sent = Instant::now();
+    let mut received = Instant::now();
+    let mut started = None;
+    let mut paused = false;
+    let mut gaps = 0;
+    let mut checked_audio = Instant::now();
     loop {
         let (muted, enhance) = {
             let link = shared.lock().unwrap();
@@ -199,7 +252,8 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
             }
             (link.view.muted, link.view.settings.noise == 2)
         };
-        if last != Some(muted) || sent.elapsed() >= Duration::from_secs(1) {
+        if last != Some(muted) || sent.elapsed() >= Duration::from_millis(350) {
+            session.command(bridge, u8::from(!muted))?;
             if muted && last != Some(true) {
                 if let Some(output) = cable.as_mut() {
                     output.mute().map_err(|_| AUDIO)?;
@@ -207,40 +261,64 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
                 voice = Voice::default();
                 strong = None;
             }
-            session.command(&mut stream, muted)?;
             last = Some(muted);
             sent = Instant::now();
         }
-        // Warm a fresh model during pairing or mute. No muted samples go to it.
         if !enhance {
-            strong = None;
+            strong = None
         } else if strong.is_none() {
             strong = Some(crate::strong::Strong::spawn()?);
         }
-        stream.read_exact(&mut packet).map_err(|_| LOST)?;
-        let frame = session.open(&mut packet)?;
-        if frame[0] == 2 {
+        if received.elapsed() >= Duration::from_millis(1800) {
+            return Err(LOST);
+        }
+        if cable.is_none() && checked_audio.elapsed() >= Duration::from_secs(3) {
+            *cable = connect_cable(shared);
+            checked_audio = Instant::now();
+        }
+        let Some(mut message) = bridge.next(Duration::from_millis(40))? else {
+            continue;
+        };
+        if message.kind != VOICE {
             continue;
         }
-        if frame[0] > 1 {
-            return Err("Unexpected audio format.");
+        let (frame, gap) = session.open(&mut message.body)?;
+        received = Instant::now();
+        gaps = u32::saturating_add(gaps, gap);
+        if frame == [2] && started.is_none() {
+            continue;
+        }
+        if !matches!((frame[0], frame.len()), (0 | 3, 1) | (1, 244) | (4, 961)) {
+            return Err("Invalid voice frame.");
         }
         let (settings, skip) = {
             let mut link = shared.lock().unwrap();
             let view = &mut link.view;
             view.live = true;
+            view.seconds = started.get_or_insert_with(Instant::now).elapsed().as_secs();
+            view.dropped = gaps;
             view.code.clear();
-            view.phone_muted = frame[0] == 0;
-            view.info = if view.muted && view.phone_muted {
+            view.locked = frame[0] == 3;
+            view.phone_muted = frame[0] == 0 || view.locked;
+            if !view.phone_muted {
+                view.lossless = frame[0] == 4;
+            }
+            view.info = if view.locked {
+                "Muted on the phone. Only the phone can release it."
+            } else if view.muted && view.phone_muted {
                 "Capture stopped on your phone."
             } else if view.muted {
                 "Muted on PC. Pausing phone capture…"
             } else if view.phone_muted {
                 "Resuming microphone…"
-            } else if view.cable {
-                "Select CABLE Output in your voice app."
-            } else {
+            } else if view.cable_busy {
+                "VB-CABLE unavailable. Retrying automatically."
+            } else if !view.cable {
                 "Meter only. Install VB-CABLE to use the mic."
+            } else if gaps > 5 && view.lossless {
+                "USB frames lost. Reconnect with Lossless off."
+            } else {
+                "Select CABLE Output in your voice app."
             };
             let skip = view.muted || view.phone_muted || muted;
             if skip {
@@ -249,19 +327,29 @@ fn run(shared: &Shared) -> Result<(), &'static str> {
             (view.settings.clone(), skip)
         };
         if skip {
+            if !paused {
+                if let Some(out) = cable.as_mut() {
+                    out.mute().map_err(|_| AUDIO)?;
+                }
+                voice = Voice::default();
+                strong = None;
+            }
+            paused = true;
             continue;
         }
+        paused = false;
+        let pcm = crate::codec::decode(frame)?;
         let (audio, peak) = if settings.noise == 2 {
             let Some(processor) = strong.as_mut() else {
                 continue;
             };
-            let Some(filtered) = processor.process(&frame[1..])? else {
+            let Some(filtered) = processor.process(&pcm)? else {
                 shared.lock().unwrap().view.info = "Loading DeepFilterNet3…";
                 continue;
             };
             voice.render(&filtered, false, settings.gain)
         } else {
-            voice.render(&frame[1..], settings.noise == 1, settings.gain)
+            voice.render(&pcm, settings.noise == 1, settings.gain)
         };
         let mut link = shared.lock().unwrap();
         if !link.view.muted && !link.stop {

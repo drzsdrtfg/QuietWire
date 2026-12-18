@@ -1,20 +1,28 @@
 # QuietWire
 
-An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+. Connect an Android phone by USB, confirm a six-digit code, and choose **CABLE Output** as your microphone.
+An ad-free, open-source WO Mic alternative for Windows 10/11 x64 and Android 8+. Use a USB data cable to stream your phone’s microphone to Windows. QuietWire 1.1 uses Android’s **USB MIDI** mode. Leave USB debugging off.
 
-[Download the Windows ZIP and Android APK](https://github.com/drzsdrtfg/QuietWire/releases/latest) · [Setup guide](Setup.txt) · [Security notes](SECURITY.md)
+**[Download QuietWire.exe](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.1.0/QuietWire.exe)** · [Android APK](https://github.com/drzsdrtfg/QuietWire/releases/download/v1.1.0/QuietWire.apk) · [Checksums and optional ZIP](https://github.com/drzsdrtfg/QuietWire/releases/tag/v1.1.0) · [Security notes](SECURITY.md)
 
-![QuietWire desktop controls showing Strong noise suppression](docs/windows.png)
+![QuietWire waiting for a phone and showing the Android download QR code](docs/windows.png)
 
 ## First connection
 
-1. **Windows** — Extract the ZIP. Run `Setup USB.cmd` once to fetch Google's [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) from Google. The script checks the download's SHA-256. For a manual install, see [Setup.txt](Setup.txt).
-2. **Audio routing** — Install [VB-CABLE](https://vb-audio.com/Cable/) from its publisher as administrator and reboot. Keep your normal speakers or headphones as the Windows playback device. Without a cable driver, the level meter still works.
-3. **Android** — Install `QuietWire.apk` from the same release. Enable USB debugging in Developer options, keep wireless debugging off, and connect one phone with a USB data cable. Close other ADB tools.
-4. **Pair** — Tap **Prepare USB** on Android and allow microphone access. Click **Connect USB** in Windows. Approve USB debugging only for a trusted PC. If the two codes match, tap **Codes match · Start mic**. Otherwise tap **Stop**.
-5. **Use your mic** — Choose **CABLE Output (VB-Audio Virtual Cable)** as the input in your calling app. Tap **AltGr** by itself or click the large microphone to mute. The optional click-through overlay stays visible when QuietWire is minimized. Exclusive fullscreen applications can cover it.
+1. **Open QuietWire.exe.** Windows starts looking for the phone immediately. No setup script or ADB tools are needed. Scan the QR code on the Windows screen to install or update the phone app. Use **1.1 on both devices**.
+2. **Plug in the phone.** Unlock it, tap the USB notification and select **MIDI** under **Use USB for**. Some phones reset this choice on unplug. Charging and file transfer modes won’t work.
+3. **Pair on Android.** Open QuietWire, tap **Pair with PC**, and allow microphone access. Check the six digits on both screens. Only tap **Codes match** if they are identical. Otherwise tap **Stop**.
+4. **Select CABLE Output (VB-Audio Virtual Cable)** as the microphone in your calling app. Keep your regular speakers or headphones as the playback device.
 
-Stop from either device or unplug USB. Turn off USB debugging afterwards. ADB authorization gives other software on the PC broad access to the phone. [Read about ADB authorization](https://developer.android.com/tools/adb).
+**New PC?** If the footer says **Meter only**, install [VB-CABLE](https://vb-audio.com/Cable/) once from its publisher as administrator and restart Windows. The driver makes the microphone available to other applications. QuietWire can test levels without it. [Setup and troubleshooting](Setup.txt)
+
+**Upgrading from 1.0?** Replace the EXE and update the APK in place. Turn off USB debugging and revoke old debugging authorizations if you no longer need them. The 1.0 and 1.1 apps use different protocols.
+
+## Controls
+
+- Tap **AltGr** by itself or click the microphone to mute. A mute set on Android can only be released on the phone. Enable **Start muted** to join with capture off.
+- Toggle **Mic overlay** to keep your status above other windows while minimized. Exclusive fullscreen games can cover it.
+- **Voice** uses 48 kHz mono with independently decodable IMA ADPCM frames. Enable **Lossless audio** on Android before pairing for 16-bit PCM transport. This needs more USB bandwidth. Switch back to Voice if you hear dropouts.
+- Tap **Stop**, disconnect in Windows, or unplug the cable to end a session. Press Escape to stop waiting on Windows. Relaunch the EXE to resume detection.
 
 ## Noise suppression
 
@@ -32,12 +40,11 @@ Strong takes a moment to initialize. Its model adds latency and can affect voice
 
 ## Privacy and limitations
 
-- The Android app uses platform APIs and has no internet or storage permission. Capture requires foreground confirmation for each session. The ongoing notification includes Stop if notifications are allowed.
-- QuietWire makes no audio recordings, sends no analytics and has no updater or account system. The app keeps three Windows preferences for the overlay, gain and denoising. Android debugging has its own authorization keys.
-- The USB path uses a dedicated loopback ADB server. Audio and control frames use separate AES-GCM keys. Always compare both codes. See [SECURITY.md](SECURITY.md) for what this protects.
-- The mute shortcut only controls QuietWire. The app registers for raw keyboard events during connection and streaming, tracks right Alt and whether another key was pressed, and never saves or transmits key events.
-- Windows routes playback to the VB-Audio Virtual Cable interface only. Other apps can send sound to that cable or capture its output. Check your selected devices before a call.
-- Initial validation covered Windows audio, the Java/Rust protocol, both noise filters, the UI and the signed APK. The complete path through a physical Android phone still needs device testing. This is an early release without an independent security audit.
+- Streaming works offline. There is no account, analytics, recording, automatic updater or Android internet permission. The QR code is a static GitHub download link. Downloading software requires access to the publisher or a local copy.
+- Audio and control frames are encrypted. The pairing code changes every session. Always verify it. This custom protocol has not had an independent audit.
+- Use one phone that supports [USB MIDI peripheral mode](https://source.android.com/docs/core/audio/midi_test). QuietWire carries its encrypted data in MIDI system-exclusive messages. The phone does not become a standard USB audio device. Close competing MIDI applications and disconnect other MIDI gear.
+- Only QuietWire’s own audio is muted. Other applications can capture or play audio through VB-CABLE. See [SECURITY.md](SECURITY.md) for what the shortcut, driver and optional filter can access.
+- Tests cover Windows cable output, both filters, the signed APK and simulated Java-to-Rust sessions including tampering, replay and packet loss. A full stream from a physical Android phone still needs verification. USB MIDI compatibility and performance depend on your device and drivers.
 
 ## Build from source
 
@@ -47,14 +54,14 @@ Use Windows x64, Visual Studio C++ Build Tools, a Windows 10/11 SDK, stable Rust
 .\build.ps1
 ```
 
-This downloads the pinned Android platform, build tools and platform tools, verifies their hashes, builds and signs the Android app, builds the Rust application with Cargo.lock, runs portable tests, and writes the release files to `dist`. The first Android build generates a local signing key under `%LOCALAPPDATA%\QuietWire-Signing`. Its password is protected by Windows DPAPI. Back up your signing credentials securely if you plan to issue updates. Builds signed with another key cannot update the official APK in place.
+This downloads the pinned Android platform and build tools, verifies their hashes, builds and signs the Android app, builds the Rust application with Cargo.lock, runs portable tests, and writes the release files to `dist`. The first Android build generates a local signing key under `%LOCALAPPDATA%\QuietWire-Signing`. Its password is protected by Windows DPAPI. Back up your signing credentials securely if you plan to issue updates. Builds signed with another key cannot update the official APK in place.
 
-Run `cargo test --release --locked` for the core tests and `cargo audit` for RustSec advisories. For device-dependent tests, install VB-CABLE, run `.\Get-Tools.ps1 -Android`, and place the verified optional DLL in `target\release`. Then run `cargo test --release --locked -- --include-ignored`. This opens the output device for silence, starts a temporary ADB helper, and tests the Strong worker on synthetic noise.
+Run `cargo test --release --locked` for the core tests and `cargo audit` for RustSec advisories. For device-dependent tests, install VB-CABLE, run `.\Get-Tools.ps1`, and place the verified optional DLL in `target\release`. Then run `cargo test --release --locked -- --include-ignored`. This opens the output device for silence, probes for USB MIDI ports without sending data, and tests the Strong worker on synthetic noise.
 
 The native Windows client uses four direct crates. The two Microsoft Windows crates provide Win32 and COM bindings. The others are ring for cryptography and nnnoiseless for the lightweight filter. Version 0.5.1 of nnnoiseless avoids the additional easyfft dependencies and uses the same RNNoise weights as 0.5.2. No WebView, Node runtime, Android support library or Gradle install is required.
 
 ## License and credits
 
-QuietWire code is [MIT licensed](LICENSE). Third-party licenses accompany the Windows download. Google Platform Tools, VB-CABLE and the optional DeepFilter plugin are separate downloads under their respective licenses. QuietWire is independent of WO Mic and NVIDIA.
+QuietWire code is [MIT licensed](LICENSE). Third-party licenses accompany the Windows download. VB-CABLE and the optional DeepFilter plugin are separate downloads under their respective licenses. QuietWire is independent of WO Mic and NVIDIA.
 
 Project tagline supplied by the maintainer — “Ad-free and vibe-coded with Astra 6.3.”

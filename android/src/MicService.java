@@ -3,9 +3,7 @@ package app.quietwire.usb;
 import android.app.*;
 import android.content.Intent;
 import android.media.*;
-import android.net.*;
 import android.os.*;
-import android.system.*;
 import java.io.*;
 import java.util.Arrays;
 
@@ -16,7 +14,11 @@ public final class MicService extends Service {
     static volatile MicService current;
     private static final String CHANNEL="mic";
     private volatile boolean done, approved, live;
-    private volatile LocalSocket connection;
+    private final UsbLink connection=new UsbLink();
+    private volatile boolean locked, lossless;
+    private volatile AudioRecord recorder;
+    static volatile boolean phoneLock,remotePaused,fullQuality;
+    static volatile long connectedAt;
     private volatile String exit="USB disconnected. Your microphone is off.";
     private NotificationManager manager;
     private Thread worker;
@@ -53,6 +55,9 @@ public final class MicService extends Service {
             return START_NOT_STICKY;
         }
         detail="";
+        locked=intent.getBooleanExtra("muted",false);
+        fullQuality=lossless=intent.getBooleanExtra("lossless",false);
+        phoneLock=locked;remotePaused=false;connectedAt=0;
         current=this;
         state=READY;
         worker=new Thread(this::run,"QuietWire audio");
@@ -68,13 +73,22 @@ public final class MicService extends Service {
         disconnect();
         stopSelf();
     }
+    void toggleLock(){
+        if(done || !approved)return;
+        locked=!locked;
+        phoneLock=locked;
+        // The capture loop releases the recorder on its next 10 ms block.
+    }
+
+    private void stopRecording(){
+        AudioRecord mic=recorder;
+        if(mic!=null)try{mic.stop();}catch(RuntimeException ignored){}
+    }
+
     private void disconnect() {
         done=true;
-        LocalSocket s=connection;
-        if(s!=null) {
-            try {s.shutdownInput();} catch(Exception ignored){}
-            try {s.shutdownOutput();} catch(Exception ignored){}
-        }
+        connection.cancel();
+        stopRecording();
     }
 
     public void onDestroy() {
@@ -96,56 +110,40 @@ public final class MicService extends Service {
         manager.notify(1,notice(title));
     }
 
-    private LocalSocket accept() throws Exception {
-        try (LocalServerSocket server=new LocalServerSocket("app.quietwire.usb.v1")) {
-            StructPollfd fd=new StructPollfd();
-            fd.fd=server.getFileDescriptor();
-            fd.events=(short)OsConstants.POLLIN;
-            StructPollfd[] fds={fd};
-            long end=SystemClock.elapsedRealtime()+120000;
-            while (!done && SystemClock.elapsedRealtime()<end) {
-                if (Os.poll(fds,250)<=0) continue;
-                LocalSocket candidate=server.accept();
-                // Production Android adbd runs as shell. Reject app UIDs and rooted adbd.
-                if (candidate.getPeerCredentials().getUid()==2000) return candidate;
-                candidate.close();
-            }
-        }
-        return null;
-    }
-
     private void run() {
-        try (LocalSocket socket=accept()) {
-            if (done) return;
-            if (socket==null) {exit="No USB connection. Tap Prepare USB to try again."; return;}
-            connection=socket;
-            socket.setSoTimeout(5000);
-            InputStream in=socket.getInputStream();
-            OutputStream out=socket.getOutputStream();
-            Session session=new Session(in,out);
-            live=session.readLive(in);
-            if(done) return;
+        try(UsbLink link=connection){
+            link.open(this);
+            if(done)return;
+            Session session=new Session(link);
+            live=session.readLive(link);
+            if(done)return;
             code=session.code;
             update(VERIFY,"Compare the codes on both screens");
             Thread control=new Thread(()->{
-                try { while(!done) live=session.readLive(in); }
-                catch(Exception e) { disconnect(); }
+                try{
+                    while(!done){
+                        live=session.readLive(link);
+                        remotePaused=!live;
+                    }
+                }catch(Exception e){disconnect();}
             },"QuietWire controls");
             control.start();
-            byte[] audio=new byte[961], encrypted=new byte[977];
             long end=SystemClock.elapsedRealtime()+90000;
-            audio[0]=2;
-            while (!done && !approved) {
+            byte[] wait={2}, encrypted=new byte[21];
+            while(!done && !approved){
                 if(SystemClock.elapsedRealtime()>=end){exit="Confirmation timed out. Try again.";return;}
-                session.send(audio,encrypted,out);
+                session.send(wait,encrypted,link);
                 Thread.sleep(100);
             }
-            if (!done && approved) stream(session,out,audio,encrypted);
-        } catch(Exception e) {
-            if(!done && state==READY) exit="USB pairing failed. Check the connection and try again.";
-        } finally {
+            if(!done && approved){
+                connectedAt=SystemClock.elapsedRealtime();
+                stream(session,link);
+            }
+        } catch(Exception e){
+            if(!done && state==READY)exit="Could not pair. Select MIDI in USB settings and use QuietWire 1.1 on both devices.";
+        } finally{
             disconnect();
-            if(current==this) stopSelf();
+            if(current==this)stopSelf();
         }
     }
 
@@ -165,41 +163,57 @@ public final class MicService extends Service {
         }
     }
 
-    private void stream(Session session,OutputStream out,byte[] audio,byte[] encrypted) throws Exception {
+    private void stream(Session session,UsbLink link) throws Exception {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
-        AudioRecord mic=null;
-        try {
-            while(!done) {
-                if(!live) {
-                    if(mic!=null){mic.release();mic=null;}
-                    update(MUTED,"Muted on PC · microphone off");
+        VoiceCodec codec=new VoiceCodec();
+        short[] samples=new short[480];
+        byte[] audio=new byte[lossless?961:244], encrypted=new byte[audio.length+20];
+        byte[] paused=new byte[1], sealedPause=new byte[21];
+        try{
+            while(!done){
+                if(locked || !live){
+                    if(recorder!=null){
+                        recorder.release();recorder=null;
+                        Arrays.fill(samples,(short)0);
+                        Arrays.fill(audio,(byte)0);
+                    }
                     peak=0;
-                    Arrays.fill(audio,(byte)0);
-                    session.send(audio,encrypted,out);
+                    update(MUTED,"Muted · microphone off");
+                    paused[0]=(byte)(locked?3:0);
+                    session.send(paused,sealedPause,link);
                     Thread.sleep(40);
                     continue;
                 }
-                if(mic==null) {
-                    try {mic=openMic();}
+                if(recorder==null){
+                    try{recorder=openMic();}
                     catch(RuntimeException e){exit="Cannot start the mic. Check permission and close other recording apps.";return;}
-                    update(LIVE,"Live · streaming over USB");
+                    update(LIVE,"Live · streaming over USB MIDI");
                 }
-                audio[0]=1;
-                int offset=1;
-                while(offset<audio.length && live && !done) {
-                    int n=mic.read(audio,offset,audio.length-offset,AudioRecord.READ_BLOCKING);
-                    if(n<=0){exit="Microphone unavailable. Try again.";return;}
+                int offset=0;
+                while(offset<samples.length && !done && !locked && live){
+                    int n=recorder.read(samples,offset,samples.length-offset,AudioRecord.READ_BLOCKING);
+                    if(n<=0){
+                        if(done || locked || !live)break;
+                        exit="Microphone unavailable. Try again.";return;
+                    }
                     offset+=n;
                 }
-                if(done || !live) continue;
+                if(done || locked || !live || offset!=samples.length)continue;
                 int max=0;
-                for(int i=1;i<960;i+=2)
-                    max=Math.max(max,Math.abs((audio[i]&255) | (audio[i+1]<<8)));
+                for(short sample:samples)max=Math.max(max,Math.abs((int)sample));
                 peak=max;
-                session.send(audio,encrypted,out);
+                if(lossless){
+                    audio[0]=4;
+                    for(int i=0;i<samples.length;i++){
+                        audio[1+2*i]=(byte)samples[i];
+                        audio[2+2*i]=(byte)(samples[i]>>8);
+                    }
+                }else codec.encode(samples,audio);
+                if(!done && !locked && live)session.send(audio,encrypted,link);
             }
-        } finally {
-            if(mic!=null) mic.release();
+        }finally{
+            if(recorder!=null){recorder.release();recorder=null;}
+            Arrays.fill(samples,(short)0);
             Arrays.fill(audio,(byte)0);
         }
     }

@@ -1,63 +1,52 @@
-QuietWire   /   Android USB microphone for Windows
-==================================================
+QuietWire 1.1   /   Android USB microphone for Windows
+======================================================
 
-Once on Windows
-  Extract the whole ZIP. If the adb folder is missing, run Setup USB.cmd
-  in this folder to fetch Google's pinned Platform Tools once. Review
-  https://developer.android.com/studio/terms before downloading.
+Open QuietWire.exe. It starts looking for your phone immediately.
+You do not need a ZIP, setup script, ADB or USB debugging.
 
-  Manual option if your PC blocks scripts
-  Download https://dl.google.com/android/repository/platform-tools_r37.0.4-win.zip
-  Verify the SHA-256 hash in Get-Tools.ps1. Extract the platform-tools
-  folder next to QuietWire.exe and rename it adb.
+First use
+  Scan the QR code in QuietWire with the phone's camera. Install or
+  update the Android app from the QuietWire GitHub release. Update
+  both devices to 1.1. The old 1.0 app cannot pair with this version.
+  If you enabled USB debugging for 1.0, you can now turn it off.
 
-  For voice apps install VB-CABLE from https://vb-audio.com/Cable/
-  Run the x64 installer as administrator and reboot to finish. Your
-  normal headphones or speakers should remain the Windows playback
-  device. Don't send desktop audio to the cable. With no cable driver
-  QuietWire only displays a level meter.
+  To use the phone in Windows calls you need the VB-CABLE driver once.
+  A green dot next to CABLE Output means the driver is ready. If it is
+  missing, click Get VB-CABLE in the footer to open the publisher's site.
+  Install the x64 driver as administrator and restart Windows.
+  Keep your usual speakers or headphones as the Windows playback device.
 
-Once on Android 8 or later
-  Install QuietWire.apk from the same GitHub release. If Android asks,
-  allow the file manager to install apps and turn that permission back
-  off afterwards. Open Settings > About phone and tap Build number seven
-  times if Developer options are hidden.
+Connect
+  1. Plug one phone into your PC with a USB data cable. Unlock it.
+  2. Tap the Android USB notification and choose MIDI under Use USB for.
+     You may need to do this after reconnecting the USB cable.
+  3. In QuietWire on Android, tap Pair with PC and allow microphone
+     access. Notifications give you a Stop button. Check both codes.
+     Only tap Codes match if they are identical. Otherwise tap Stop.
+  4. In your calling app, select CABLE Output (VB-Audio Virtual Cable)
+     as your microphone. You can now lock the phone.
 
-For each session
-  1. Enable USB debugging in Developer options. Keep Wireless debugging off.
-     Plug in one phone with a USB data cable. Close competing ADB tools.
-  2. Open QuietWire on Android. Tap Prepare USB and allow microphone access.
-     Notifications enable a persistent Stop button.
-  3. Open QuietWire.exe and click Connect USB. Unlock the phone and allow
-     USB debugging only for a trusted PC. Avoid permanent authorization.
-  4. Compare the six digits on both screens. Only if they match, tap
-     Codes match on Android. Otherwise tap Stop.
-  5. Choose CABLE Output (VB-Audio Virtual Cable) as the mic in each app.
+Mute and audio
+  Tap AltGr (right Alt) alone to toggle mute. A mute set on the phone
+  can only be released on the phone. Start muted keeps capture off at
+  the start of each session. Stop or unplug to end the session.
+  Mic overlay shows your status above other apps when minimized.
+  Exclusive fullscreen games may cover it.
+  Click Noise suppression to cycle modes. Light uses RNNoise. Strong
+  uses the optional DeepFilterNet3 CPU plugin. See the README or run
+  Get-Strong.ps1 from the optional ZIP to install the verified plugin.
+  Start at 0 dB. For full 16-bit PCM, enable Lossless audio on Android
+  before pairing. Return to Voice mode if there are gaps in the sound.
 
-Controls
-  Tap AltGr (right Alt) while connected to mute or unmute from another app.
-  Click the mic icon for the same action. Muting blocks output and asks
-  the phone to release its microphone. Disconnect ends the session.
-  The overlay is click-through. Minimize to keep it on top. Exclusive
-  fullscreen games can cover it. Turn off Mic overlay to hide it.
-  Click the Noise suppression row to cycle Light, Strong and Off.
-  Light uses RNNoise. Strong uses DeepFilterNet3 on your CPU. Run
-  Get-Strong.ps1 once to install the optional plugin before selecting it.
-  If you prefer a manual download, see the project README for the link
-  and hash. Strong takes a moment to load. Try 0 dB gain first.
-  QuietWire controls only its own stream. Other mics remain separate.
-
-Safety
-  USB debugging gives programs on this PC extensive access to your phone.
-  Authorize only trusted devices. Disable debugging after use and revoke
-  old USB debugging authorizations in Developer options. No network or
-  account is needed for streaming. QuietWire does not save recordings.
-
-Trouble connecting
-  Try a different cable, select File transfer and install your phone
-  maker's USB driver if necessary. Stop other ADB sessions and retry.
-  If sound is missing check Windows microphone permissions, make sure the
-  cable is enabled, and restart Windows after installing the driver.
+Troubleshooting
+  If the app says Waiting for USB MIDI, check your cable and the MIDI
+  setting on the phone. File transfer and charging mode cannot carry
+  the stream. Close other MIDI apps and unplug other MIDI devices.
+  Phones without USB MIDI peripheral mode are unsupported.
+  Reopen the EXE or click Connect USB if you stopped waiting.
+  If your mic meter moves but nobody hears you, check Windows microphone
+  permissions and the input in your calling app. Close apps holding
+  VB-CABLE in exclusive mode. The meter alone works without a driver.
 
 Source, downloads and limitations
   https://github.com/drzsdrtfg/QuietWire

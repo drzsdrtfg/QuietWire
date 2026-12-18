@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod codec;
 mod dsp;
+mod framing;
 mod hotkey;
 mod link;
 mod protocol;

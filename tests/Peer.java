@@ -1,16 +1,50 @@
 package app.quietwire.usb;
 
-public class Peer {
-    public static void main(String[] args) throws Exception {
-        Session s = new Session(System.in, System.out);
-        System.err.println(s.code);
-        if (!s.readLive(System.in) || s.readLive(System.in) || !s.readLive(System.in)) throw new AssertionError();
-        byte[] raw = new byte[961];
-        byte[] sealed = new byte[977];
-        for (int i=0; i<128; ++i) {
-            for(int j=0;j<raw.length;j++) raw[j]=(byte)(i+j);
-            s.send(raw,sealed,System.out);
-        }
+import java.io.*;
+
+// End-to-end test peer using the same codec, framing and crypto as Android.
+public final class Peer implements Framing.Channel {
+    private final byte[] out=new byte[1140];
+    private byte[] next;
+    private int type;
+    private final Framing.Decoder decoder=new Framing.Decoder((k,b)->{type=k;next=b;});
+
+    public void send(int kind,byte[] payload) throws IOException {
+        int n=Framing.encode(kind,payload,out);
+        for(int i=0;i<n;i+=31)System.out.write(out,i,Math.min(31,n-i));
         System.out.flush();
+    }
+    public byte[] receive(int expected,int timeoutMs) throws IOException {
+        next=null;
+        while(next==null){
+            int b=System.in.read();
+            if(b<0)throw new EOFException();
+            decoder.push(b);
+        }
+        if(type!=expected)throw new IOException();
+        return next;
+    }
+    public static void main(String[] args) throws Exception {
+        Peer peer=new Peer();
+        Session s=new Session(peer);
+        System.err.println(s.code);
+        if(!s.readLive(peer) || s.readLive(peer) || !s.readLive(peer))throw new AssertionError();
+        for(byte state:new byte[]{2,0,3}) s.send(new byte[]{state},new byte[21],peer);
+        VoiceCodec codec=new VoiceCodec();
+        short[] samples=new short[480];
+        for(int i=0;i<200;i++){
+            byte[] raw=new byte[961];
+            raw[0]=4;
+            for(int j=0;j<480;j++){
+                samples[j]=(short)Math.round(Math.sin((i*480+j)*2*Math.PI*440/48000)*14500);
+                raw[j*2+1]=(byte)samples[j];
+                raw[j*2+2]=(byte)(samples[j]>>8);
+            }
+            s.send(raw,new byte[981],peer);
+            byte[] voice=new byte[244];
+            codec.encode(samples,voice);
+            s.send(voice,new byte[264],peer);
+        }
+        try{s.readLive(peer);throw new AssertionError("stop ignored");}catch(IOException expected){}
     }
 }

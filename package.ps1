@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-# Include license texts in the Windows ZIP. Never add keys, settings or ADB binaries.
+# Include license texts in the Windows ZIP. Never add keys, settings or build tools.
 $deps=(cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages
 if (!$deps) {throw 'No dependencies found'}
 $notices=foreach ($pkg in $deps) {
@@ -15,7 +15,7 @@ $notices=foreach ($pkg in $deps) {
 }
 $notices | Set-Content dist\ThirdParty.txt -Encoding UTF8
 Copy-Item target\release\quietwire.exe dist\QuietWire.exe -Force
-$files='dist\QuietWire.exe','dist\ThirdParty.txt','Setup.txt','Setup USB.cmd','Get-Tools.ps1','Get-Strong.ps1','LICENSE'
+$files='dist\QuietWire.exe','dist\ThirdParty.txt','Setup.txt','Get-Strong.ps1','LICENSE'
 Compress-Archive -LiteralPath $files -DestinationPath dist\QuietWire-Windows-x64.zip -Force
 $items='dist\QuietWire-Windows-x64.zip','dist\QuietWire.apk','dist\QuietWire.exe','dist\ThirdParty.txt'
 Get-FileHash -LiteralPath $items -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt -Encoding ASCII

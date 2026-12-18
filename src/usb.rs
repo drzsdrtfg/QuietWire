@@ -1,174 +1,351 @@
-use ring::digest::{digest, SHA256};
+//! Windows USB MIDI 1.0 transport. No ADB server, network or custom device driver.
+//! All WinMM input and buffer ownership changes happen on the connection thread.
+use crate::framing::{encode, Channel, Decoder, Message, Result};
 use std::{
-    io::{Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path,
-    process::{Child, Command, Stdio},
-    time::Duration,
+    collections::VecDeque,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
-    System::JobObjects::*,
+    Devices::{
+        DeviceAndDriverInstallation::{
+            CM_Get_Device_IDW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW,
+        },
+        Properties::{DEVPKEY_Device_InstanceId, DEVPROP_TYPE_STRING},
+    },
+    Media::{
+        Audio::*,
+        Multimedia::{DRV_QUERYDEVICEINTERFACE, DRV_QUERYDEVICEINTERFACESIZE},
+        MM_MIM_CLOSE, MM_MIM_LONGDATA, MM_MIM_LONGERROR,
+    },
+    System::Threading::GetCurrentThreadId,
+    UI::WindowsAndMessaging::*,
 };
 
-const HELPER: &str = "USB helper unavailable. Check the adb folder.";
-const CONNECT: &str = "Plug in one phone with USB debugging enabled.";
-pub const PHONE: &str = "Open QuietWire on Android and tap Prepare USB.";
-const FILES: [(&str, &str); 3] = [
-    (
-        "adb.exe",
-        "850DE62FF164027A78F23F4FF3E38B1C0B697D84B3271E72F27C345AAC02BB5A",
-    ),
-    (
-        "AdbWinApi.dll",
-        "440711D973A1BEC0AA50BA6CC9092C6B20FCC9CABBD96774630EF1EAA3F93E9F",
-    ),
-    (
-        "AdbWinUsbApi.dll",
-        "FBDD4B8E9646DF7C8BFBEFAE742727FEB0EC23A364C33885DE62DAB86AF902A5",
-    ),
-];
-fn check(dir: &Path) -> Result<(), &'static str> {
-    for (name, expected) in FILES {
-        let bytes = std::fs::read(dir.join(name)).map_err(|_| HELPER)?;
-        let hash = digest(&SHA256, &bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>();
-        if hash != expected {
-            return Err("USB helper integrity check failed.");
+pub const MISSING: &str = "On Android, open USB preferences and select MIDI.";
+const OCCUPIED: &str = "USB MIDI is busy. Close other MIDI apps and retry.";
+const LOST: &str = "USB MIDI disconnected. Check the cable and try again.";
+const HS: u32 = size_of::<MIDIHDR>() as u32;
+
+fn interface(id: u32, input: bool) -> Option<String> {
+    // WinMM query messages take a port *index* cast to a handle, not an open handle.
+    let query = |msg, buf, size| unsafe {
+        if input {
+            midiInMessage(id as _, msg, buf, size)
+        } else {
+            midiOutMessage(id as _, msg, buf, size)
+        }
+    };
+    let mut bytes = 0u32;
+    if query(DRV_QUERYDEVICEINTERFACESIZE, (&raw mut bytes) as usize, 0) != 0
+        || !(4..=8192).contains(&bytes)
+        || !bytes.is_multiple_of(2)
+    {
+        return None;
+    }
+    let mut path = vec![0u16; bytes as usize / 2 + 1];
+    if query(
+        DRV_QUERYDEVICEINTERFACE,
+        path.as_mut_ptr() as usize,
+        bytes as usize,
+    ) != 0
+    {
+        return None;
+    }
+    let mut instance = [0u16; 512];
+    let mut size = size_of_val(&instance) as u32;
+    let mut kind = 0;
+    let r = unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            path.as_ptr(),
+            &DEVPKEY_Device_InstanceId,
+            &mut kind,
+            instance.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    if r != 0 || kind != DEVPROP_TYPE_STRING {
+        // Some WinMM drivers return a legacy interface path without properties.
+        // Resolve its full instance against present PnP devices before trusting it.
+        let value = String::from_utf16(&path[..path.iter().position(|v| *v == 0)?]).ok()?;
+        let value = legacy_usb_id(&value)?;
+        let wide: Vec<_> = value.encode_utf16().chain([0]).collect();
+        let mut node = 0;
+        return (unsafe { CM_Locate_DevNodeW(&mut node, wide.as_ptr(), 0) } == 0).then_some(value);
+    }
+    for _ in 0..4 {
+        let name = String::from_utf16(&instance[..instance.iter().position(|v| *v == 0)?])
+            .ok()?
+            .to_ascii_uppercase();
+        if name.starts_with("USB\\VID_") {
+            return Some(name);
+        }
+        // Windows MIDI Services may expose a software endpoint below the USB device.
+        if !name.starts_with("SWD\\") {
+            return None;
+        }
+        let (mut node, mut parent) = (0, 0);
+        unsafe {
+            if CM_Locate_DevNodeW(&mut node, instance.as_ptr(), 0) != 0
+                || CM_Get_Parent(&mut parent, node, 0) != 0
+                || CM_Get_Device_IDW(parent, instance.as_mut_ptr(), instance.len() as u32, 0) != 0
+            {
+                return None;
+            }
         }
     }
-    Ok(())
+    None
+}
+
+fn legacy_usb_id(path: &str) -> Option<String> {
+    let path = path.to_ascii_uppercase();
+    let (id, _) = path.strip_prefix(r"\\?\")?.split_once("#{")?;
+    let name = id.replace('#', "\\");
+    (name.starts_with("USB\\VID_") && name.split('\\').count() == 3).then_some(name)
+}
+
+#[test]
+fn legacy_interfaces_require_a_usb_instance() {
+    assert_eq!(
+        legacy_usb_id(r"\\?\usb#vid_1234&pid_5678#device#{guid}\midi").as_deref(),
+        Some(r"USB\VID_1234&PID_5678\DEVICE")
+    );
+    assert_eq!(
+        legacy_usb_id(r"\\?\bth#vid_1234&pid_5678#device#{guid}"),
+        None
+    );
+    assert_eq!(legacy_usb_id(r"\\?\usb#vid_1234&pid_5678#{guid}"), None);
+}
+
+fn ports() -> Result<(u32, u32, String)> {
+    let mut found = None;
+    let count_in = unsafe { midiInGetNumDevs() };
+    let count_out = unsafe { midiOutGetNumDevs() };
+    for input in 0..count_in {
+        let Some(id) = interface(input, true) else {
+            continue;
+        };
+        for output in 0..count_out {
+            if interface(output, false).as_ref() != Some(&id) {
+                continue;
+            }
+            if found.is_some() {
+                return Err("Use one USB MIDI device. Disconnect other MIDI gear.");
+            }
+            found = Some((input, output, id.clone()));
+        }
+    }
+    found.ok_or(MISSING)
+}
+
+// MIDIHDR and its data must not move or be freed while the driver owns them.
+// Raw allocations stay pinned until unprepare succeeds, including error paths.
+#[repr(C, align(8))]
+struct Buffer {
+    header: MIDIHDR,
+    data: [u8; 1536],
+}
+impl Buffer {
+    fn allocate() -> *mut Buffer {
+        let p = Box::into_raw(Box::new(Self {
+            header: MIDIHDR::default(),
+            data: [0; 1536],
+        }));
+        unsafe {
+            (*p).header.lpData = (&raw mut (*p).data).cast();
+            (*p).header.dwBufferLength = 1536;
+        }
+        p
+    }
 }
 
 pub struct Bridge {
-    child: Child,
-    job: HANDLE,
-    addr: SocketAddr,
+    input: HMIDIIN,
+    output: HMIDIOUT,
+    buffers: Vec<*mut Buffer>,
+    decoder: Decoder,
+    messages: VecDeque<Message>,
+    pub id: String,
 }
 impl Bridge {
-    pub fn start(dir: &Path) -> Result<Self, &'static str> {
-        check(dir)?;
-        let addr = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|l| l.local_addr())
-            .map_err(|_| HELPER)?;
-        let child = Command::new(dir.join("adb.exe"))
-            .current_dir(dir)
-            .args([
-                "-L",
-                &format!("tcp:localhost:{}", addr.port()),
-                "server",
-                "nodaemon",
-            ])
-            .env("ADB_MDNS", "0")
-            .env("ADB_MDNS_AUTO_CONNECT", "0")
-            .env("ADB_EMU", "0")
-            .env("ADB_USB", "1")
-            .env_remove("ADB_SERVER_SOCKET")
-            .env_remove("ADB_TRACE")
-            .env_remove("ADB_VENDOR_KEYS")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|_| HELPER)?;
+    pub fn open() -> Result<Self> {
+        let (input, output, id) = ports()?;
+        let mut dev = Self {
+            input: null_mut(),
+            output: null_mut(),
+            buffers: Vec::new(),
+            decoder: Decoder::default(),
+            messages: VecDeque::new(),
+            id,
+        };
         unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            let bridge = Self { child, job, addr };
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if job.is_null()
-                || SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&raw const limits).cast(),
-                    size_of_val(&limits) as u32,
-                ) == 0
-                || AssignProcessToJobObject(job, bridge.child.as_raw_handle()) == 0
+            // Make the thread queue before giving its ID to WinMM.
+            let mut msg = MSG::default();
+            PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+            if midiInOpen(
+                &mut dev.input,
+                input,
+                GetCurrentThreadId() as usize,
+                0,
+                CALLBACK_THREAD,
+            ) != 0
             {
-                return Err("Could not isolate the USB helper.");
+                return Err(OCCUPIED);
             }
-            Ok(bridge)
+            if midiOutOpen(&mut dev.output, output, 0, 0, CALLBACK_NULL) != 0 {
+                return Err(OCCUPIED);
+            }
+            if interface(input, true).as_ref() != Some(&dev.id)
+                || interface(output, false).as_ref() != Some(&dev.id)
+            {
+                return Err(LOST);
+            }
+            for _ in 0..32 {
+                let b = Buffer::allocate();
+                if midiInPrepareHeader(dev.input, b.cast(), HS) != 0 {
+                    drop(Box::from_raw(b));
+                    return Err(LOST);
+                }
+                dev.buffers.push(b);
+                if midiInAddBuffer(dev.input, b.cast(), HS) != 0 {
+                    return Err(LOST);
+                }
+            }
+            if midiInStart(dev.input) != 0 {
+                return Err(OCCUPIED);
+            }
         }
+        Ok(dev)
     }
-    pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    pub fn present(&self) -> bool {
+        ports().is_ok_and(|(_, _, id)| id == self.id)
     }
-    pub fn connect(&self) -> Result<TcpStream, &'static str> {
-        let mut stream = TcpStream::connect_timeout(&self.addr, Duration::from_millis(300))
-            .map_err(|_| HELPER)?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| HELPER)?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| HELPER)?;
-        stream.set_nodelay(true).map_err(|_| HELPER)?;
-        service(&mut stream, "host:transport-usb", CONNECT)?;
-        service(&mut stream, "localabstract:app.quietwire.usb.v1", PHONE)?;
-        Ok(stream)
+    unsafe fn deliver(&mut self, msg: &MSG) -> Result<()> {
+        if msg.wParam != self.input as usize {
+            return Ok(());
+        }
+        if msg.message == MM_MIM_CLOSE {
+            return Err(LOST);
+        }
+        if !matches!(msg.message, MM_MIM_LONGDATA | MM_MIM_LONGERROR) {
+            return Ok(());
+        }
+        let Some(&b) = self.buffers.iter().find(|p| **p as isize == msg.lParam) else {
+            return Ok(());
+        };
+        if (*b).header.dwFlags & MHDR_DONE == 0 {
+            return Ok(());
+        }
+        let count = (*b).header.dwBytesRecorded as usize;
+        if count > 1536 {
+            return Err(LOST);
+        }
+        if msg.message == MM_MIM_LONGDATA {
+            for &byte in &(&(*b).data)[..count] {
+                if let Some(packet) = self.decoder.push(byte) {
+                    if self.messages.len() >= 64 {
+                        return Err("USB message queue full. Reconnect in Voice mode.");
+                    }
+                    self.messages.push_back(packet);
+                }
+            }
+        } else {
+            self.decoder = Decoder::default();
+        }
+        (*b).header.dwBytesRecorded = 0;
+        if midiInAddBuffer(self.input, b.cast(), HS) != 0 {
+            return Err(LOST);
+        }
+        Ok(())
+    }
+}
+impl Channel for Bridge {
+    fn send(&mut self, kind: u8, payload: &[u8]) -> Result<()> {
+        let wire = encode(kind, payload);
+        unsafe {
+            let b = Buffer::allocate();
+            (&mut (*b).data)[..wire.len()].copy_from_slice(&wire);
+            (*b).header.dwBufferLength = wire.len() as u32;
+            if midiOutPrepareHeader(self.output, b.cast(), HS) != 0 {
+                drop(Box::from_raw(b));
+                return Err(LOST);
+            }
+            let result = midiOutLongMsg(self.output, b.cast(), HS);
+            let start = Instant::now();
+            // The output may be asynchronous. Keep ownership with the driver until returned.
+            while midiOutUnprepareHeader(self.output, b.cast(), HS) != 0 {
+                if start.elapsed() > Duration::from_millis(300) {
+                    midiOutReset(self.output);
+                    if midiOutUnprepareHeader(self.output, b.cast(), HS) == 0 {
+                        drop(Box::from_raw(b));
+                    }
+                    return Err(LOST);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(Box::from_raw(b));
+            if result != 0 {
+                return Err(LOST);
+            }
+        }
+        Ok(())
+    }
+    fn next(&mut self, wait: Duration) -> Result<Option<Message>> {
+        let end = Instant::now() + wait;
+        loop {
+            if let Some(m) = self.messages.pop_front() {
+                return Ok(Some(m));
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            unsafe {
+                let mut msg = MSG::default();
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    self.deliver(&msg)?;
+                } else {
+                    MsgWaitForMultipleObjectsEx(
+                        0,
+                        null(),
+                        left.as_millis().max(1) as u32,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                }
+            }
+        }
     }
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
-        let _ = self.child.kill();
         unsafe {
-            if !self.job.is_null() {
-                CloseHandle(self.job);
+            if !self.input.is_null() {
+                midiInStop(self.input);
+                midiInReset(self.input);
+                for b in self.buffers.drain(..) {
+                    if midiInUnprepareHeader(self.input, b.cast(), HS) == 0 {
+                        drop(Box::from_raw(b));
+                    }
+                }
+                midiInClose(self.input);
+            }
+            if !self.output.is_null() {
+                midiOutClose(self.output);
             }
         }
-        let _ = self.child.wait();
     }
-}
-
-fn service(
-    socket: &mut (impl Read + Write),
-    name: &str,
-    err: &'static str,
-) -> Result<(), &'static str> {
-    write!(socket, "{:04x}{}", name.len(), name).map_err(|_| err)?;
-    let mut status = [0; 4];
-    socket.read_exact(&mut status).map_err(|_| err)?;
-    if &status == b"OKAY" {
-        return Ok(());
-    }
-    if &status == b"FAIL" {
-        socket.read_exact(&mut status).map_err(|_| err)?;
-        let len = usize::from_str_radix(std::str::from_utf8(&status).map_err(|_| err)?, 16)
-            .map_err(|_| err)?;
-        let mut data = [0; 512];
-        let msg = data.get_mut(..len).ok_or(err)?;
-        socket.read_exact(msg).map_err(|_| err)?;
-        let msg = String::from_utf8_lossy(msg);
-        if msg.contains("unauthorized") {
-            return Err("Unlock your phone and allow USB debugging.");
-        }
-        if msg.contains("more than one") {
-            return Err("Connect just one USB phone at a time.");
-        }
-    }
-    Err(err)
 }
 
 #[test]
-#[ignore = "uses the pinned SDK tools"]
-fn check_helper() {
-    let mut bridge = Bridge::start(
-        &std::env::current_dir()
-            .unwrap()
-            .join(".build/platform-tools"),
-    )
-    .unwrap();
-    let addr = bridge.addr;
-    std::thread::sleep(Duration::from_millis(1300));
-    assert!(bridge.alive());
-    let mut sock = TcpStream::connect(addr).unwrap();
-    service(&mut sock, "host:version", HELPER).unwrap();
-    drop(sock);
-    drop(bridge);
-    assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_err());
+#[ignore = "reads the active USB MIDI devices without sending any messages"]
+fn probe() {
+    match Bridge::open() {
+        Ok(mut d) => {
+            println!("USB MIDI ports opened");
+            let _ = d.next(Duration::from_millis(150)).unwrap();
+        }
+        Err(e) => println!("{e}"),
+    }
 }

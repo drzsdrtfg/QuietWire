@@ -1,5 +1,5 @@
 //! Optional DeepFilterNet3 low-latency Windows LADSPA plugin.
-//! The child has no ADB connection, and receives one 10 ms block at a time.
+//! The child receives one 10 ms block at a time over anonymous pipes.
 //! Give each stream a fresh process because the plugin owns a permanent worker thread.
 use ring::digest::{Context, SHA256};
 use std::{
@@ -16,8 +16,23 @@ use windows_sys::Win32::System::LibraryLoader::*;
 
 const HASH: &str = "F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04";
 const FAIL: &str = "Strong mode failed. Select Light or check DeepFilter.dll.";
+fn path() -> io::Result<std::path::PathBuf> {
+    let beside = std::env::current_exe()?.with_file_name("DeepFilter.dll");
+    if !beside.exists() {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            let local = std::path::PathBuf::from(base)
+                .join("Programs")
+                .join("QuietWire")
+                .join("DeepFilter.dll");
+            if local.is_absolute() && local.is_file() {
+                return Ok(local);
+            }
+        }
+    }
+    Ok(beside)
+}
 pub fn installed() -> bool {
-    std::env::current_exe().is_ok_and(|p| p.with_file_name("DeepFilter.dll").is_file())
+    path().is_ok_and(|p| p.is_file())
 }
 pub struct Strong {
     child: Child,
@@ -118,7 +133,7 @@ struct Descriptor {
 }
 
 pub fn worker() -> io::Result<()> {
-    let path = std::env::current_exe()?.with_file_name("DeepFilter.dll");
+    let path = path()?;
     // Disallow write/delete sharing while checking the pinned file and loading.
     let mut file = OpenOptions::new().read(true).share_mode(1).open(&path)?;
     if file.metadata()?.len() != 50671104 {

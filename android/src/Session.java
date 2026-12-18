@@ -1,8 +1,6 @@
 package app.quietwire.usb;
 
-import java.io.DataInputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.security.*;
@@ -37,8 +35,8 @@ final class Session {
         return mac.doFinal(new byte[]{1});
     }
 
-    Session(InputStream in, OutputStream out) throws Exception {
-        byte[] magic = {'Q','W','0','1'};
+    Session(Framing.Channel channel) throws Exception {
+        byte[] magic = {'Q','W','0','2'};
         KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
         gen.initialize(new ECGenParameterSpec("secp256r1"));
         KeyPair pair = gen.generateKeyPair();
@@ -48,12 +46,14 @@ final class Session {
         writeCoordinate(mine, pub.getW().getAffineX());
         writeCoordinate(mine, pub.getW().getAffineY());
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        out.write(magic);
-        out.write(sha.digest(mine.array()));
-        out.flush();
-        byte[] pc = new byte[65];
-        new DataInputStream(in).readFully(pc);
-        if (pc[0] != 4) throw new InvalidKeyException();
+        byte[] hello=ByteBuffer.allocate(36).put(magic).put(sha.digest(mine.array())).array();
+        byte[] pc=null;
+        for(int i=0;i<180 && pc==null;i++){
+            channel.send(Framing.HELLO,hello);
+            pc=channel.receive(Framing.PC_KEY,500);
+        }
+        if(pc==null)throw new IOException("No PC response");
+        if (pc.length!=65 || pc[0] != 4) throw new InvalidKeyException();
         ECPoint point = new ECPoint(new BigInteger(1, Arrays.copyOfRange(pc,1,33)),
                                     new BigInteger(1, Arrays.copyOfRange(pc,33,65)));
         PublicKey peer = KeyFactory.getInstance("EC").generatePublic(new ECPublicKeySpec(point, pub.getParams()));
@@ -73,27 +73,30 @@ final class Session {
         code = String.format(Locale.ROOT, "%03d %03d", n / 1000, n % 1000);
         Arrays.fill(prk, (byte)0);
         cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        out.write(mine.array());
-        out.flush();
+        channel.send(Framing.PHONE_KEY,mine.array());
     }
 
-    boolean readLive(InputStream in) throws Exception {
-        if (commands == -1) throw new IllegalStateException();
-        byte[] packet = new byte[17];
-        new DataInputStream(in).readFully(packet);
-        byte[] iv = ByteBuffer.allocate(12).putInt(8, commands++).array();
-        Cipher decode = Cipher.getInstance("AES/GCM/NoPadding");
-        decode.init(Cipher.DECRYPT_MODE, control, new GCMParameterSpec(128,iv));
-        byte value = decode.doFinal(packet)[0];
-        if (value != 0 && value != 1) throw new InvalidParameterException();
-        return value == 1;
+    // An authenticated stop or missing heartbeat ends the entire session.
+    boolean readLive(Framing.Channel channel) throws Exception {
+        byte[] packet=channel.receive(Framing.CONTROL,1800);
+        if(packet==null || packet.length!=21)throw new IOException();
+        int n=ByteBuffer.wrap(packet).getInt();
+        if(n<commands || n==Integer.MAX_VALUE)throw new IOException();
+        byte[] iv=ByteBuffer.allocate(12).putInt(8,n).array();
+        Cipher decode=Cipher.getInstance("AES/GCM/NoPadding");
+        decode.init(Cipher.DECRYPT_MODE,control,new GCMParameterSpec(128,iv));
+        byte value=decode.doFinal(packet,4,17)[0];
+        commands=n+1;
+        if(value!=0 && value!=1)throw new IOException();
+        return value==1;
     }
 
-    void send(byte[] pcm, byte[] encrypted, OutputStream out) throws Exception {
-        if (sequence == -1 || pcm.length != 961) throw new IllegalStateException();
+    void send(byte[] payload,byte[] encrypted,Framing.Channel channel) throws Exception {
+        if(sequence==Integer.MAX_VALUE || encrypted.length!=payload.length+20)throw new IOException();
+        ByteBuffer.wrap(encrypted).putInt(sequence);
         ByteBuffer.wrap(nonce).putInt(8,sequence++);
-        cipher.init(Cipher.ENCRYPT_MODE, audio, new GCMParameterSpec(128,nonce));
-        int length = cipher.doFinal(pcm,0,pcm.length,encrypted,0);
-        out.write(encrypted,0,length);
+        cipher.init(Cipher.ENCRYPT_MODE,audio,new GCMParameterSpec(128,nonce));
+        cipher.doFinal(payload,0,payload.length,encrypted,4);
+        channel.send(Framing.AUDIO,encrypted);
     }
 }

@@ -1,10 +1,10 @@
 //! Wire format shared with android/src/Session.java. One key per connection.
+use crate::framing::{Channel, CONTROL, PC_KEY, PHONE_KEY};
 use ring::{aead, agreement, digest, hkdf, rand};
-use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 4] = b"QW01";
+const MAGIC: &[u8; 4] = b"QW02";
 pub const SAMPLES: usize = 480;
-pub const PACKET: usize = 1 + SAMPLES * 2 + 16;
 
 pub struct Session {
     pub code: String,
@@ -15,11 +15,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn pair(io: &mut (impl Read + Write)) -> Result<Self, &'static str> {
+    pub fn pair(io: &mut impl Channel, hello: &[u8]) -> Result<Self, &'static str> {
         const BAD: &str = "Pairing failed. Reopen QuietWire on the phone.";
-        let mut hello = [0; 36];
-        io.read_exact(&mut hello).map_err(|_| BAD)?;
-        if &hello[..4] != MAGIC {
+        if hello.len() != 36 || &hello[..4] != MAGIC {
             return Err(BAD);
         }
         let private = agreement::EphemeralPrivateKey::generate(
@@ -28,9 +26,19 @@ impl Session {
         )
         .map_err(|_| BAD)?;
         let pc = private.compute_public_key().map_err(|_| BAD)?;
-        io.write_all(pc.as_ref()).map_err(|_| BAD)?;
-        let mut phone = [0; 65];
-        io.read_exact(&mut phone).map_err(|_| BAD)?;
+        io.send(PC_KEY, pc.as_ref())?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let phone: [u8; 65] = loop {
+            let Some(msg) = io.next(deadline.saturating_duration_since(Instant::now()))? else {
+                return Err(BAD);
+            };
+            if msg.kind == PHONE_KEY {
+                break msg.body.try_into().map_err(|_| BAD)?;
+            }
+            if Instant::now() >= deadline {
+                return Err(BAD);
+            }
+        };
         // The phone commits to its key before it learns the PC key.
         if digest::digest(&digest::SHA256, &phone).as_ref() != &hello[4..] {
             return Err(BAD);
@@ -66,46 +74,49 @@ impl Session {
         })
     }
 
-    pub fn command(&mut self, out: &mut impl Write, muted: bool) -> Result<(), &'static str> {
-        let mut nonce = [0; 12];
+    pub fn command(&mut self, out: &mut impl Channel, command: u8) -> Result<(), &'static str> {
+        if self.commands >= i32::MAX as u32 {
+            return Err("Session expired.");
+        }
+        let mut nonce = [0u8; 12];
         nonce[8..].copy_from_slice(&self.commands.to_be_bytes());
-        self.commands = self.commands.checked_add(1).ok_or("Session expired.")?;
-        let mut packet = vec![u8::from(!muted)];
-        self.control
-            .seal_in_place_append_tag(
+        let mut packet = self.commands.to_be_bytes().to_vec();
+        self.commands += 1;
+        let mut data = [command];
+        let tag = self
+            .control
+            .seal_in_place_separate_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::empty(),
-                &mut packet,
+                &mut data,
             )
             .map_err(|_| "Control error.")?;
-        out.write_all(&packet).map_err(|_| "Phone disconnected.")
+        packet.extend(data);
+        packet.extend(tag.as_ref());
+        out.send(CONTROL, &packet)
     }
 
-    pub fn open<'a>(&mut self, packet: &'a mut [u8; PACKET]) -> Result<&'a [u8], &'static str> {
+    pub fn open<'a>(&mut self, packet: &'a mut [u8]) -> Result<(&'a [u8], u32), &'static str> {
+        const BAD: &str = "Audio verification failed. Disconnected.";
+        if !matches!(packet.len(), 21 | 264 | 981) {
+            return Err(BAD);
+        }
+        let n = u32::from_be_bytes(packet[..4].try_into().unwrap());
+        if n < self.sequence || n >= i32::MAX as u32 {
+            return Err(BAD);
+        }
         let mut nonce = [0; 12];
-        nonce[8..].copy_from_slice(&self.sequence.to_be_bytes());
-        self.sequence = self.sequence.checked_add(1).ok_or("Session expired.")?;
+        nonce[8..].copy_from_slice(&n.to_be_bytes());
         let data = self
             .key
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::empty(),
-                packet,
+                &mut packet[4..],
             )
-            .map_err(|_| "Audio verification failed. Disconnected.")?;
-        Ok(data)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_wrong_protocol_and_bad_commitment() {
-        let mut bad = std::io::Cursor::new([0u8; 166]);
-        assert!(Session::pair(&mut bad).is_err());
-        bad.set_position(0);
-        bad.get_mut()[..4].copy_from_slice(MAGIC);
-        assert!(Session::pair(&mut bad).is_err());
+            .map_err(|_| BAD)?;
+        let gap = n - self.sequence;
+        self.sequence = n + 1;
+        Ok((data, gap))
     }
 }

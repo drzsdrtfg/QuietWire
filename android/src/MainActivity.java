@@ -16,13 +16,17 @@ public final class MainActivity extends Activity {
             SUB=0xffb7bdb9, RED=0xffff858b;
     private LinearLayout body;
     private TextView status,title,help,note;
-    private Button primary,stop;
+    private Button primary,stop,lock;
+    private Switch startMuted,lossless;
+    private boolean available,lastLock,lastRemote;
+    private long checked,lastSecond=-1;
+    private String previousDetail="";
     private Meter meter;
     private int shown=-1;
     private String displayed="";
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable tick=new Runnable() {
-        public void run(){ refresh();timer.postDelayed(this,80); }
+        public void run(){ refresh();timer.postDelayed(this,state==LIVE?80:250); }
     };
 
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -46,6 +50,15 @@ public final class MainActivity extends Activity {
         b.setAllCaps(false); b.setText(value);b.setTextSize(17);b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(shape(color,16));b.setTextColor(fg);b.setFilterTouchesWhenObscured(true);
         add(body,b,gap,58);return b;
+    }
+    private Switch setting(String label,String key){
+        Switch toggle=new Switch(this);
+        toggle.setText(label);toggle.setTextSize(16);toggle.setTextColor(INK);
+        toggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean(key,false));
+        toggle.setOnCheckedChangeListener((v,checked)->getPreferences(MODE_PRIVATE).edit().putBoolean(key,checked).apply());
+        toggle.setFilterTouchesWhenObscured(true);
+        add(body,toggle,4,43);
+        return toggle;
     }
     private final class Meter extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -122,12 +135,24 @@ public final class MainActivity extends Activity {
         status=text(card,"",17,INK,6,true);status.setGravity(Gravity.CENTER);
         help=text(body,"",16,SUB,22,false);
         help.setGravity(Gravity.CENTER);help.setPadding(dp(6),0,dp(6),0);
-        primary=button("Prepare USB",MINT,BG,24);
+        startMuted=setting("Start muted","startMuted");
+        lossless=setting("Lossless audio","lossless");
+        primary=button("Pair with PC",MINT,BG,18);
+        lock=button("Mute on phone",MINT,BG,16);
+        lock.setOnClickListener(v->{if(current!=null)current.toggleLock();});
         stop=button("Stop",CARD,RED,12);
         note=text(body,"",14,SUB,20,false);note.setGravity(Gravity.CENTER);
         primary.setOnClickListener(v->{
             if (shown==VERIFY && current!=null) current.approve(displayed);
-            else if(shown==IDLE && current==null) prepare();
+            else if(shown==IDLE && current==null) {
+                if(UsbLink.find(this)!=null)prepare();
+                else try{startActivity(new Intent("android.settings.USB_SETTINGS"));}
+                catch(RuntimeException e){
+                    new android.app.AlertDialog.Builder(this).setTitle("Choose USB MIDI")
+                        .setMessage("Plug the phone into your PC. Swipe down, tap the USB charging notification, then select MIDI. You can also use Settings → Connected devices → USB.")
+                        .setPositiveButton("OK",null).show();
+                }
+            }
         });
         stop.setOnClickListener(v->{if(current!=null) current.stopMic();});
         setContentView(root);
@@ -142,7 +167,7 @@ public final class MainActivity extends Activity {
                     new String[]{Manifest.permission.RECORD_AUDIO},1);
             return;
         }
-        try {startForegroundService(new Intent(this,MicService.class));}
+        try {startForegroundService(new Intent(this,MicService.class).putExtra("muted",startMuted.isChecked()).putExtra("lossless",lossless.isChecked()));}
         catch(RuntimeException e) {detail="Could not start. Check microphone permissions.";shown=-1;}
     }
     public void onRequestPermissionsResult(int request,String[] names,int[] results){
@@ -153,26 +178,43 @@ public final class MainActivity extends Activity {
     }
     private void refresh() {
         int now=state;
+        long time=SystemClock.elapsedRealtime();
+        if(now==IDLE && (shown!=now || time-checked>=900)){
+            checked=time;
+            boolean found=UsbLink.find(this)!=null;
+            if(found!=available){available=found;shown=-1;}
+        }
+        boolean active=now==LIVE || now==MUTED;
+        long second=active?Math.max(0,(time-connectedAt)/1000):0;
         if(now==LIVE || shown!=now) meter.invalidate();
-        if(now==shown && (now!=VERIFY || displayed.equals(code)) &&
-           (now!=IDLE || note.getText().toString().equals(detail.isEmpty()?"Audio stays in memory. No account or internet required.":detail))) return;
-        shown=now;
-        displayed=code;
+        if(now==shown && displayed.equals(code) && previousDetail.equals(detail) &&
+                lastSecond==second && lastLock==phoneLock && lastRemote==remotePaused)return;
+        shown=now;lastSecond=second;lastLock=phoneLock;lastRemote=remotePaused;
+        displayed=code;previousDetail=detail;
         status.setTextColor(now==MUTED?RED:MINT);
         status.setTextSize(now==VERIFY?34:16);
-        status.setText(now==LIVE?"USB    /    48 kHz    /    Mono":now==MUTED?"Microphone off":now==VERIFY?displayed:"USB    /    Microphone off");
-        title.setText(now==IDLE?"Ready to connect":now==READY?"Waiting for PC":now==VERIFY?"Check both codes":now==MUTED?"Mic muted":"Mic live");
-        help.setText(now==IDLE?"Connect a USB data cable and enable USB debugging. Only authorize a PC you trust.":
-            now==READY?"Click Connect USB in QuietWire on your PC. Your mic stays off until you confirm the match.":
-            now==VERIFY?"Start only if this code matches the one on your PC. If they differ, tap Stop.":
-            now==MUTED?"Capture is off. Tap AltGr on your PC to resume.":
-            "Tap AltGr on your PC to mute. You can lock this screen while streaming.");
+        String elapsed=String.format(java.util.Locale.ROOT,"%02d:%02d",second/60,second%60);
+        status.setText(active?elapsed+"    /    "+(fullQuality?"Lossless":"Voice")+"    /    48 kHz":
+            now==VERIFY?displayed:now==IDLE && !available?"USB MIDI not detected":"USB MIDI    /    Microphone off");
+        title.setText(now==IDLE?(available?"Ready to pair":"Set up USB"):now==READY?"Waiting for PC":
+            now==VERIFY?"Check both codes":now==MUTED?(phoneLock?"Muted on phone":"Muted on PC"):"Mic live");
+        help.setText(now==IDLE?(available?"Open QuietWire 1.1 on Windows and tap Pair with PC below.":
+            "Plug in a USB data cable. Tap the USB notification and select MIDI. Leave USB debugging off."):
+            now==READY?"Keep QuietWire 1.1 open on your PC. Your microphone stays off until you confirm.":
+            now==VERIFY?"Continue only if this code matches your PC. Otherwise tap Stop.":
+            now==MUTED?(phoneLock?"Only this phone can release its mute.":"Tap AltGr on your PC to resume."):
+            "Tap AltGr on your PC or mute here. You can lock this screen.");
+        startMuted.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
+        lossless.setVisibility(now==IDLE?View.VISIBLE:View.GONE);
         primary.setVisibility(now==IDLE || now==VERIFY ? View.VISIBLE:View.GONE);
-        primary.setText(now==VERIFY?"Codes match · Start mic":"Prepare USB");
+        primary.setText(now==VERIFY?(phoneLock?"Codes match · Join muted":"Codes match · Start mic"):
+                available?"Pair with PC":"USB settings");
+        lock.setVisibility(active?View.VISIBLE:View.GONE);
+        lock.setText(phoneLock?"Release phone mute":"Mute on phone");
         stop.setVisibility(now==IDLE?View.GONE:View.VISIBLE);
-        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?"Audio stays in memory. No account or internet required.":
+        note.setText(now==IDLE && !detail.isEmpty()?detail:now==IDLE?"QuietWire 1.1   ·   No network or debugging required":
             "Unplug the cable or tap Stop to end this session.");
     }
-    protected void onResume(){super.onResume();tick.run();}
+    protected void onResume(){super.onResume();shown=-1;tick.run();}
     protected void onPause(){timer.removeCallbacks(tick);super.onPause();}
 }
